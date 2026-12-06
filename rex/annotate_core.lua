@@ -234,7 +234,7 @@ function M.identity(process)
     agent = "Codex"
   elseif base == "claude" or base == "cux" or path:match("/claude/versions/[%d.]+$") then
     agent = "Claude Code"
-  elseif base == "agy" or argv0 == "agy" then
+  elseif base == "agy" or base == "antigravity" or argv0 == "agy" then
     agent = "Antigravity"
   elseif base:match("^node") and (argv0 == "pi" or script:match("/pi%-coding%-agent/dist/.*cli%.js$")) then
     agent = "Pi"

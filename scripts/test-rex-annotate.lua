@@ -795,6 +795,14 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   assert(command_text:find("block:source", 1, true))
   eq(true, encoded.clipboard)
   eq({}, queued)
+  -- Remote macOS over Tailscale syncs helpers once and runs nvim natively on the remote server.
+  local remote_context = { session_id = "session:remote", block_id = "block:source", client_id = "client:mac-remote", server = "BiancoBox" }
+  client = { info = { platform = "macos" }, principal = { transport = "tailscale", kind = "tailscale" } }
+  action.run(remote_context, {})
+  eq("session:remote", created.session_id)
+  eq(true, encoded.remote)
+  eq(true, encoded.clipboard)
+  assert(table.concat(created.layout.block.options.command, "\n"):find("~/.cache/rex-annotation/rex/annotate_view.lua", 1, true))
   local ios_context = { session_id = "session:test", block_id = "block:source", client_id = "client:ipad" }
   client = { info = { platform = "ios" }, principal = { transport = "tailscale", kind = "tailscale" } }
   action.run(ios_context, {})

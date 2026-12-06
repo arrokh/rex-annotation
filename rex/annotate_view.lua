@@ -1083,8 +1083,16 @@ function M.start(target)
       insert_requires_confirmation = pi_response == nil,
       copy = function(payload)
         assert(target.clipboard ~= false, "Clipboard copy is unavailable from Rex on iPhone or iPad")
-        local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
-        assert(result.code == 0, "Clipboard failed; draft kept")
+        if vim.fn.executable("/usr/bin/pbcopy") == 1 then
+          local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
+          assert(result.code == 0, "Clipboard failed; draft kept")
+          return
+        end
+        if vim.ui and vim.ui.clipboard and vim.ui.clipboard.osc52 then
+          vim.ui.clipboard.osc52.copy("+")(vim.split(payload, "\n", { plain = true }))
+          return
+        end
+        error("Clipboard copy is unavailable on this host")
       end,
       insert = function(payload)
         local pi_insert = pi_response and function(value)

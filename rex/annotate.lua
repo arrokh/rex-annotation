@@ -1,7 +1,9 @@
 -- Rex annotation entry point. Load this module from its installed repository.
 local pending = {}
+local synced_servers = {}
 local source_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local directory = assert(source_path:match("^(.*[/\\])"), "Missing plugin directory")
+local root_directory = assert(directory:match("^(.*)[/\\]rex[/\\]$"), "Missing plugin root directory")
 
 local plugin_opts = {}
 
@@ -26,15 +28,19 @@ local function local_target(ctx)
   end
   local platform = (client.info or {}).platform
   local principal = client.principal or {}
-  local local_mac = platform == "macos" and principal.transport == "unix"
-  local ios = platform == "ios" and principal.transport == "tailscale" and principal.kind == "tailscale"
+  local untagged_tailscale = principal.transport == "tailscale" and principal.kind == "tailscale"
     and (principal.tags == nil or next(principal.tags) == nil)
-  if not local_mac and not ios then
-    error("Annotation supports local macOS or iPhone/iPad clients connected through Tailscale", 0)
+  local local_mac = platform == "macos" and principal.transport == "unix"
+  local remote_mac = platform == "macos" and untagged_tailscale
+  local ios = platform == "ios" and untagged_tailscale
+  if not local_mac and not remote_mac and not ios then
+    error("Annotation supports local macOS or macOS/iOS clients connected through Tailscale", 0)
   end
   return {
     session_id = ctx.session_id, block_id = ctx.block_id,
-    window_id = source.window_id, client_id = ctx.client_id, clipboard = local_mac, separate_tab = ios,
+    window_id = source.window_id, client_id = ctx.client_id,
+    clipboard = local_mac or remote_mac, separate_tab = ios,
+    remote = ctx.server ~= nil and ctx.server ~= "",
     auto_open_latest = plugin_opts.auto_open_latest,
     heading = plugin_opts.heading,
     strip_file_urls = plugin_opts.strip_file_urls,
@@ -57,9 +63,34 @@ local function executable(name)
   error(name .. " is unavailable; install it on PATH or with Homebrew", 0)
 end
 
+local function sync_remote_runtime(server_name)
+  if synced_servers[server_name] then return end
+  local script = [[
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/rex-annotation"
+cp -R "$2" "$3" "$tmp/rex-annotation/" || exit 1
+find "$tmp/rex-annotation" -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+rex --server "$1" cp -r "$tmp/rex-annotation" :.cache
+]]
+  local result = rex.exec({
+    "zsh", "-l", "-c",
+    script,
+    "rex-annotate-sync",
+    server_name,
+    root_directory .. "/rex",
+    root_directory .. "/integrations",
+  }, { timeout = 15 })
+  if not result or not result.ok then
+    error("Could not sync rex-annotation helpers to " .. tostring(server_name) .. ": "
+      .. tostring(result and (result.stderr or result.stdout) or "unknown error"), 0)
+  end
+  synced_servers[server_name] = true
+end
+
 local function open_annotation(ctx)
   local target = local_target(ctx)
-  local key = ctx.session_id .. "/" .. ctx.block_id
+  local key = (ctx.server or "local") .. "/" .. ctx.session_id .. "/" .. ctx.block_id
   if pending[key] then error("An annotation view is already opening", 0) end
   pending[key] = true
   local ok, result = pcall(function()
@@ -75,15 +106,28 @@ local function open_annotation(ctx)
     core_file:close()
     local core = dofile(core_path)
     local target_json = rex.json.encode(target)
-    local program = executable("nvim")
-    local view = directory .. "annotate_view.lua"
-    local file = io.open(view, "r")
-    if not file then error("Missing plugin helper " .. view .. "; reinstall rex-annotation", 0) end
-    file:close()
-    local command = { "zsh", "-l", "-c", 'exec "$@"', "rex-annotate",
-      program, "--noplugin", "-u", "NONE", "-i", "NONE", "-n",
-      "--cmd", "set nomodeline noswapfile noundofile nobackup nowritebackup",
-      "-c", string.format("lua dofile(%q).start(vim.json.decode(%q))", view, target_json) }
+    local command
+    if ctx.server and ctx.server ~= "" then
+      sync_remote_runtime(ctx.server)
+      command = {
+        "zsh", "-l", "-c",
+        'REX_ANNOTATE_TARGET="$1" exec nvim --noplugin -u NONE -i NONE -n '
+          .. '--cmd "set nomodeline noswapfile noundofile nobackup nowritebackup" '
+          .. '-c "lua dofile(vim.fn.expand(\'~/.cache/rex-annotation/rex/annotate_view.lua\')).start(vim.json.decode(vim.env.REX_ANNOTATE_TARGET))"',
+        "rex-annotate",
+        target_json,
+      }
+    else
+      local program = executable("nvim")
+      local view = directory .. "annotate_view.lua"
+      local file = io.open(view, "r")
+      if not file then error("Missing plugin helper " .. view .. "; reinstall rex-annotation", 0) end
+      file:close()
+      command = { "zsh", "-l", "-c", 'exec "$@"', "rex-annotate",
+        program, "--noplugin", "-u", "NONE", "-i", "NONE", "-n",
+        "--cmd", "set nomodeline noswapfile noundofile nobackup nowritebackup",
+        "-c", string.format("lua dofile(%q).start(vim.json.decode(%q))", view, target_json) }
+    end
 
     local layer_bg = type(plugin_opts.background) == "string" and plugin_opts.background or "#161922"
     local layout = { block = { flavor = "com.superlogical.terminal.shell", label = label,

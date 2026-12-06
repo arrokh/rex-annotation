@@ -615,7 +615,7 @@ def _recognized_agent(process: Dict[str, Any]) -> Optional[str]:
         return "codex"
     if base in ("claude", "cux") or re.search(r"/claude/versions/[0-9.]+$", path):
         return "claude"
-    if base == "agy" or foreground.get("argv0") == "agy":
+    if base in ("agy", "antigravity") or foreground.get("argv0") == "agy":
         return "agy"
     return None
 
@@ -723,6 +723,6 @@ def _agent_path(path: str) -> Optional[str]:
         return "codex"
     if path.rsplit("/", 1)[-1] == "claude" or re.search(r"/claude/versions/[0-9.]+$", path):
         return "claude"
-    if path.rsplit("/", 1)[-1] == "agy":
+    if path.rsplit("/", 1)[-1] in ("agy", "antigravity"):
         return "agy"
     return None
