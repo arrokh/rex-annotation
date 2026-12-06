@@ -1044,7 +1044,7 @@ def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Pa
         raise ReplyError("foreground Antigravity process identity changed; refusing transcript recovery")
 
     found = native_scope._open_agy_conversations(pid)
-    candidates = found["db"] or found["brain"]
+    candidates = found.get("presence") or found.get("db") or found.get("brain")
     if not candidates:
         raise ReplyError("no Antigravity transcript is open by the foreground PID; start a turn and retry")
 

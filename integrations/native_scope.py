@@ -449,12 +449,22 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
     else:
         raise ReplyError("open Antigravity transcript inspection is unsupported on this platform")
 
+    presence_pattern = re.compile(r"^(.*?/antigravity(?:-[^/]+)?)/presence/([0-9a-fA-F-]{36})\.lock$")
     db_pattern = re.compile(r"^(.*?/antigravity(?:-[^/]+)?)/conversations/([0-9a-fA-F-]{36})\.db(?:-wal|-shm)?$")
     brain_pattern = re.compile(r"^(.*?/antigravity(?:-[^/]+)?)/brain/([0-9a-fA-F-]{36})(?:/.*)?$")
+    presence_roots = {}
     db_roots = {}
     brain_roots = {}
     for name in names:
         if name.endswith(" (deleted)") or not os.path.isabs(name):
+            continue
+        match = presence_pattern.match(name)
+        if match:
+            try:
+                conv_id = str(uuid.UUID(match.group(2)))
+            except ValueError:
+                continue
+            presence_roots[conv_id] = match.group(1)
             continue
         match = db_pattern.match(name)
         if match:
@@ -485,6 +495,12 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
                 return resolved
         return None
 
+    presence_matches = []
+    for conv_id, app_root in sorted(presence_roots.items()):
+        transcript = _resolve_transcript(app_root, conv_id)
+        if transcript:
+            presence_matches.append((conv_id, transcript))
+
     db_matches = []
     for conv_id, app_root in sorted(db_roots.items()):
         transcript = _resolve_transcript(app_root, conv_id)
@@ -500,7 +516,7 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
     current = _process_info(pid)
     if current.start_identity != start_identity or _agent_path(current.path) != "agy":
         raise ReplyError("foreground Antigravity process changed during file inspection")
-    return {"db": db_matches, "brain": brain_matches}
+    return {"presence": presence_matches, "db": db_matches, "brain": brain_matches}
 
 
 def _is_ancestor(ancestor_pid: int, ancestor_start: str, hook_pid: int, agent: str) -> bool:
