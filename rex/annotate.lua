@@ -13,13 +13,38 @@ local function call(method, args)
   return result
 end
 
+local function inspect_client(ctx, source)
+  local result, err = rex.call("client.inspect", { client_id = ctx.client_id })
+  if result and result.client then return result.client end
+  if ctx.server and ctx.server ~= "" and source and source.owner then
+    local remote, rerr = rex.call("client.inspect", { client_id = source.owner })
+    if remote and remote.client then return remote.client end
+    err = rerr or err
+  end
+  if ctx.server and ctx.server ~= "" then
+    local local_res = rex.exec({
+      "zsh", "-l", "-c",
+      'rex api call client.inspect "$1"',
+      "rex-annotate-client",
+      rex.json.encode({ client_id = ctx.client_id }),
+    }, { timeout = 3 })
+    if local_res and local_res.ok and local_res.stdout then
+      local ok, decoded = pcall(rex.json.decode, local_res.stdout)
+      if ok and type(decoded) == "table" and decoded.client then
+        return decoded.client
+      end
+    end
+  end
+  error(err or "client.inspect failed", 0)
+end
+
 local function local_target(ctx)
   if not ctx.session_id or not ctx.block_id or not ctx.client_id then
     error("Run Annotate from a Rex terminal pane", 0)
   end
   local source = call("session.describe_block", { session_id = ctx.session_id, block_id = ctx.block_id }).block
   local server = call("server.status", {})
-  local client = call("client.inspect", { client_id = ctx.client_id }).client
+  local client = inspect_client(ctx, source)
   if source.creator_name ~= "com.superlogical.terminal" or not source.window_id then
     error("Annotate needs a placed terminal pane", 0)
   end

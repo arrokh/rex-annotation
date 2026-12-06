@@ -755,9 +755,13 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
     exec = function() return { ok = true } end,
     call = function(method, args)
       if method == "session.describe_block" then return { block = { block_id = "block:source",
-        creator_name = "com.superlogical.terminal", window_id = "window:source", host_id = host } } end
+        creator_name = "com.superlogical.terminal", window_id = "window:source", host_id = host,
+        owner = "client:remote-owner" } } end
       if method == "server.status" then return { host_id = "host:local" } end
-      if method == "client.inspect" then return { client = client } end
+      if method == "client.inspect" then
+        if args.client_id == "client:home-only" then return nil, "client client:home-only not found" end
+        return { client = client }
+      end
       if method == "session.list_blocks" then return { blocks = {} } end
       if method == "session.view" and client.info.platform == "ios" then
         return { active_window_id = active_ios and "window:notes" or "window:source",
@@ -795,8 +799,8 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   assert(command_text:find("block:source", 1, true))
   eq(true, encoded.clipboard)
   eq({}, queued)
-  -- Remote macOS over Tailscale syncs helpers once and runs nvim natively on the remote server.
-  local remote_context = { session_id = "session:remote", block_id = "block:source", client_id = "client:mac-remote", server = "BiancoBox" }
+  -- Remote macOS over Tailscale where ctx.client_id belongs to home server, falling back to source.owner.
+  local remote_context = { session_id = "session:remote", block_id = "block:source", client_id = "client:home-only", server = "BiancoBox" }
   client = { info = { platform = "macos" }, principal = { transport = "tailscale", kind = "tailscale" } }
   action.run(remote_context, {})
   eq("session:remote", created.session_id)
