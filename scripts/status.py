@@ -56,6 +56,53 @@ def _loader_matches_root(path):
     return False
 
 
+def _amber_loads_plugin(path):
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeError):
+        return False
+    return bool(re.search(r"""['"][^'"]*/rex-annotation['"]""", text))
+
+
+def _agy_hooks_state(home):
+    hooks_file = home / ".gemini/config/hooks.json"
+    if not hooks_file.exists():
+        return "absent", "Antigravity hooks file does not exist (existing agy panes still work via PID inspection)", hooks_file
+    try:
+        config = json.loads(hooks_file.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        return "invalid", "Cannot read Antigravity hooks.json: {}".format(error), hooks_file
+    if not isinstance(config, dict):
+        return "invalid", "Antigravity hooks.json must contain a JSON object", hooks_file
+    entry = config.get("rex-annotation")
+    if not isinstance(entry, dict):
+        return "absent", "Antigravity hooks do not register rex-annotation", hooks_file
+    expected = (ROOT / "integrations/agy/hooks/register.py").resolve()
+    required_events = ("SessionStart", "PreInvocation", "Stop")
+    matched = 0
+    for event in required_events:
+        handlers = entry.get(event)
+        if not isinstance(handlers, list):
+            continue
+        for handler in handlers:
+            if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
+                continue
+            try:
+                parts = shlex.split(handler["command"])
+            except ValueError:
+                continue
+            if len(parts) == 2 and Path(parts[1]).expanduser().resolve() == expected:
+                matched += 1
+                break
+    if matched == len(required_events):
+        return "installed", "Complete Antigravity lifecycle hooks point to this checkout", hooks_file
+    if matched > 0:
+        return "partial", "Antigravity lifecycle hooks are incomplete or point to another checkout", hooks_file
+    return "absent", "Antigravity hooks do not point to this checkout", hooks_file
+
+
 def _has_require(path, module):
     if not path.is_file():
         return False
@@ -257,10 +304,15 @@ def collect_status(requested=()):
     checks = []
     required = set()
 
+    config = _rex_config_dir()
+    init = config / "init.lua"
+    amber_loaded = _amber_loads_plugin(init)
     cli = shutil.which("rex-annotation")
-    required.add("cli_on_path")
-    checks.append(_check("cli_on_path", "ok" if cli else "fail", cli or "rex-annotation is not on PATH",
-                         "Run ./bin/rex-annotation install and add ~/.local/bin to PATH" if not cli else ""))
+    if not amber_loaded:
+        required.add("cli_on_path")
+    checks.append(_check("cli_on_path", "ok" if (cli or amber_loaded) else "fail",
+                         cli or ("Managed via Amber (CLI on PATH is optional)" if amber_loaded else "rex-annotation is not on PATH"),
+                         "Run ./bin/rex-annotation install and add ~/.local/bin to PATH" if not (cli or amber_loaded) else ""))
     python3 = shutil.which("python3")
     python_code, _ = _run([python3, "-I", "-c", "import sys;raise SystemExit(0 if sys.version_info >= (3,9) else 1)"], timeout=3) if python3 else (None, "")
     python_ok = python_code == 0 and sys.version_info >= (3, 9)
@@ -297,18 +349,22 @@ def collect_status(requested=()):
                          "Install a Neovim build with vim.system and getregion" if code != 0 else ""))
 
     config = _rex_config_dir()
+    init = config / "init.lua"
+    amber_loaded = _amber_loads_plugin(init)
     loader = config / "rex-annotation.lua"
     required.add("rex_loader")
-    loader_ok = _loader_matches_root(loader)
+    loader_ok = _loader_matches_root(loader) or (amber_loaded and (ROOT / "lua/rex-annotation/init.lua").is_file())
     checks.append(_check("rex_loader", "ok" if loader_ok else "fail",
-                         "Canonical loader points to this checkout" if loader_ok else "Canonical Rex loader is missing or does not point to this checkout",
+                         "Amber loads lua/rex-annotation/init.lua from this checkout" if amber_loaded and loader_ok
+                         else ("Canonical loader points to this checkout" if loader_ok
+                               else "Canonical Rex loader is missing or does not point to this checkout"),
                          "Run rex-annotation install" if not loader_ok else ""))
 
-    init = config / "init.lua"
     required.add("rex_init_reference")
-    init_ok = _has_require(init, "rex-annotation")
+    init_ok = _has_require(init, "rex-annotation") or amber_loaded
     checks.append(_check("rex_init_reference", "ok" if init_ok else "fail",
-                         'Rex init requires "rex-annotation"' if init_ok else 'Rex init.lua does not require "rex-annotation"',
+                         'Rex init loads "rex-annotation" via Amber' if amber_loaded
+                         else ('Rex init requires "rex-annotation"' if init_ok else 'Rex init.lua does not require "rex-annotation"'),
                          "Run rex-annotation install" if not init_ok else ""))
 
     required.add("rex_config")
@@ -409,6 +465,16 @@ def collect_status(requested=()):
                              "Claude/CUX lifecycle hooks are registered for new sessions; existing processes and managed runtime policy are not inspected",
                              "Use normal claude or cux inside a Rex pane; existing agent processes are not reloaded"))
 
+    agy_state, agy_detail, agy_hooks_file = _agy_hooks_state(home)
+    agy_status = {"installed": "ok", "absent": "not-installed", "partial": "fail", "invalid": "fail"}[agy_state]
+    if "agy" in requested or agy_state != "absent":
+        required.add("agy_hooks")
+    if "agy" in requested and agy_status == "not-installed":
+        agy_status = "fail"
+        agy_detail = "Antigravity lifecycle hooks were requested but are absent from {}".format(agy_hooks_file)
+    checks.append(_check("agy_hooks", agy_status, agy_detail,
+                         "Run python3 scripts/install.py --hooks-only --agy" if agy_status in ("not-installed", "fail") else ""))
+
     required_fail = any(check["status"] == "fail" or
                         (check["name"] in required and check["status"] in ("unknown", "blocked"))
                         for check in checks)
@@ -422,8 +488,9 @@ def main(argv=None):
     parser.add_argument("--pi", action="store_true", help="require this checkout's Pi registration")
     parser.add_argument("--codex", action="store_true", help="require this checkout's Codex skill/hooks")
     parser.add_argument("--claude", action="store_true", help="require this checkout's automatic Claude lifecycle hooks")
+    parser.add_argument("--agy", action="store_true", help="require this checkout's automatic Antigravity lifecycle hooks")
     args = parser.parse_args(argv)
-    requested = [name for name in ("pi", "codex", "claude") if getattr(args, name)]
+    requested = [name for name in ("pi", "codex", "claude", "agy") if getattr(args, name)]
     report, failed = collect_status(requested)
     if args.json:
         print(json.dumps(report, sort_keys=True))

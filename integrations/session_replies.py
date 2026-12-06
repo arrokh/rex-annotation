@@ -627,14 +627,45 @@ def _validate_claude_graph(entries: List[Dict[str, Any]], allow_truncated_prefix
     return {uid for uid, group in groups.items() if group in active_groups}
 
 
-def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_prefix: bool = False) -> List[Dict[str, str]]:
+USER_REQUEST_TAG = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+
+
+def _clean_prompt_snippet(raw: Any) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    match = USER_REQUEST_TAG.search(raw)
+    text = match.group(1) if match else raw
+    text = ANSI_ESCAPE.sub("", text)
+    text = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return None
+    return text[:240]
+
+
+def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_prefix: bool = False,
+                    include_prompts: bool = False) -> List[Dict[str, str]]:
     entries, truncated_by_count = _jsonl_entries(data)
     _claude_session_matches(entries, path, conversation_id)
     active_message_ids = _validate_claude_graph(entries, allow_truncated_prefix=truncated_prefix or truncated_by_count)
 
     replies_with_order = []
     used_ids = set()
+    last_prompt = None
     for order, entry in enumerate(entries):
+        if include_prompts and entry.get("type") == "user" and _claude_main_entry(entry) and not entry.get("isMeta"):
+            msg = entry.get("message")
+            if isinstance(msg, dict) and msg.get("role") == "user" and not msg.get("isMeta"):
+                content = msg.get("content")
+                if isinstance(content, str):
+                    snippet = _clean_prompt_snippet(content)
+                    if snippet:
+                        last_prompt = snippet
+                elif isinstance(content, list):
+                    parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+                    snippet = _clean_prompt_snippet(" ".join(parts))
+                    if snippet:
+                        last_prompt = snippet
         if entry.get("type") != "assistant" or not _claude_main_entry(entry):
             continue
         message = entry.get("message")
@@ -669,6 +700,8 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
         used_ids.add(reply_id)
         timestamp = entry.get("timestamp")
         reply = _make_reply(reply_id, timestamp, text, order)
+        if include_prompts and last_prompt:
+            reply[2]["prompt"] = last_prompt
         if entry.get("uuid") in active_message_ids:
             replies_with_order.append(reply)
 
@@ -692,7 +725,8 @@ def _codex_session_matches(entries: List[Dict[str, Any]], conversation_id: str) 
         raise ReplyError("Codex transcript session id does not match the active binding")
 
 
-def _codex_replies(path: Path, conversation_id: str, data: bytes) -> List[Dict[str, str]]:
+def _codex_replies(path: Path, conversation_id: str, data: bytes,
+                   include_prompts: bool = False) -> List[Dict[str, str]]:
     entries, _ = _jsonl_entries(data, preserve_first=True)
     _codex_session_matches(entries, conversation_id)
     if any(entry.get("type") == "event_msg" and isinstance(entry.get("payload"), dict)
@@ -700,12 +734,21 @@ def _codex_replies(path: Path, conversation_id: str, data: bytes) -> List[Dict[s
         raise ReplyError("Codex transcript contains a rollback; active history reconstruction is unsupported, refusing undone replies")
     replies_with_order = []
     used_ids = set()
+    last_prompt = None
     for order, entry in enumerate(entries):
         if entry.get("type") != "response_item":
             continue
         payload = entry.get("payload")
         if not isinstance(payload, dict):
             raise ReplyError("Codex response item is malformed")
+        if include_prompts and payload.get("type") == "message" and payload.get("role") == "user":
+            ucontent = payload.get("content")
+            if isinstance(ucontent, list):
+                parts = [b.get("text", "") for b in ucontent if isinstance(b, dict) and b.get("type") in ("input_text", "text") and isinstance(b.get("text"), str)]
+                snippet = _clean_prompt_snippet(" ".join(parts))
+                if snippet:
+                    last_prompt = snippet
+            continue
         if payload.get("type") != "message" or payload.get("role") != "assistant":
             continue
         channel = payload.get("channel", entry.get("channel"))
@@ -745,19 +788,69 @@ def _codex_replies(path: Path, conversation_id: str, data: bytes) -> List[Dict[s
         if reply_id in used_ids:
             raise ReplyError("Codex transcript has duplicate assistant reply ids")
         used_ids.add(reply_id)
-        replies_with_order.append(_make_reply(reply_id, timestamp, text, order))
+        item = _make_reply(reply_id, timestamp, text, order)
+        if include_prompts and last_prompt:
+            item[2]["prompt"] = last_prompt
+        replies_with_order.append(item)
     replies_with_order.sort(key=lambda item: (item[0], item[1]))
     return [reply for _, _, reply in replies_with_order]
 
 
-def _parse_transcript(agent: str, transcript_path: str, conversation_id: str) -> List[Dict[str, str]]:
-    if agent not in ("claude", "codex"):
+def _agy_replies(path: Path, conversation_id: str, data: bytes,
+                 include_prompts: bool = False) -> List[Dict[str, str]]:
+    entries, _ = _jsonl_entries(data)
+    replies_with_order = []
+    used_ids = set()
+    last_prompt = None
+    for order, entry in enumerate(entries):
+        if include_prompts and entry.get("type") == "USER_INPUT":
+            snippet = _clean_prompt_snippet(entry.get("content"))
+            if snippet:
+                last_prompt = snippet
+            continue
+        if entry.get("type") != "PLANNER_RESPONSE":
+            continue
+        if entry.get("source") != "MODEL":
+            continue
+        if entry.get("status") not in (None, "DONE"):
+            continue
+        content = entry.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+        text = _clean_visible_text(normalized)
+        if not text.strip():
+            continue
+        step_index = entry.get("step_index")
+        if isinstance(step_index, int) and not isinstance(step_index, bool):
+            reply_id = "step-{}".format(step_index)
+        else:
+            reply_id = hashlib.sha256(
+                json.dumps(entry, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+        if reply_id in used_ids:
+            reply_id = "{}-{}".format(reply_id, order)
+        used_ids.add(reply_id)
+        timestamp = entry.get("created_at")
+        item = _make_reply(reply_id, timestamp, text, order)
+        if include_prompts and last_prompt:
+            item[2]["prompt"] = last_prompt
+        replies_with_order.append(item)
+    replies_with_order.sort(key=lambda item: (item[0], item[1]))
+    return [reply for _, _, reply in replies_with_order]
+
+
+def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
+                      include_prompts: bool = False) -> List[Dict[str, str]]:
+    if agent not in ("claude", "codex", "agy"):
         raise ReplyError("unsupported agent: " + agent)
     path = Path(transcript_path)
     data, truncated_prefix = _open_transcript(transcript_path, agent)
     if agent == "claude":
-        return _claude_replies(path, conversation_id, data, truncated_prefix)
-    return _codex_replies(path, conversation_id, data)
+        return _claude_replies(path, conversation_id, data, truncated_prefix, include_prompts=include_prompts)
+    if agent == "agy":
+        return _agy_replies(path, conversation_id, data, include_prompts=include_prompts)
+    return _codex_replies(path, conversation_id, data, include_prompts=include_prompts)
 
 
 def register_binding(
@@ -770,8 +863,8 @@ def register_binding(
     allow_pending: bool = False,
     native_child_pid: Optional[int] = None,
 ) -> Dict[str, Any]:
-    if agent not in ("codex", "claude"):
-        raise ReplyError("agent must be codex or claude")
+    if agent not in ("codex", "claude", "agy"):
+        raise ReplyError("agent must be codex, claude, or agy")
     rex_session = _require_token(rex_session, "Rex session id")
     rex_block = _require_token(rex_block, "Rex block id")
     conversation_id = _require_token(conversation_id, "conversation id")
@@ -870,8 +963,32 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
         raise ReplyError("foreground Codex process identity changed; refusing transcript recovery")
 
     transcripts = native_scope._open_codex_rollouts(pid)
+    from_daemon = False
+    foreground_cwd = (process.get("foreground") or {}).get("cwd") if isinstance(process.get("foreground"), dict) else None
     if not transcripts:
-        raise ReplyError("no Codex rollout is open by the foreground PID; start a turn and retry")
+        # Codex 0.174+ delegates thread persistence to a shared app-server-daemon,
+        # so the TUI PID holds no rollout FDs directly.
+        try:
+            existing_path, existing_record = _current_binding(pid, "codex", rex_session, rex_block)
+        except ReplyError as error:
+            if not str(error).startswith("no active reply binding"):
+                raise
+        else:
+            if Path(existing_record["transcript_path"]).is_file():
+                _parse_transcript("codex", existing_record["transcript_path"], existing_record["conversation_id"])
+                return existing_path, existing_record
+        daemon_transcripts = native_scope._open_codex_daemon_rollouts(foreground_cwd)
+        if not daemon_transcripts:
+            raise ReplyError("no Codex rollout is open by the foreground PID; start a turn and retry")
+        if len(daemon_transcripts) > 1:
+            def _codex_mtime(p):
+                try:
+                    return os.stat(p).st_mtime_ns
+                except OSError:
+                    return -1
+            daemon_transcripts = [max(daemon_transcripts, key=_codex_mtime)]
+        transcripts = daemon_transcripts
+        from_daemon = True
     if len(transcripts) != 1:
         raise ReplyError("multiple Codex rollouts are open by the foreground PID; refusing to guess")
     transcript = Path(transcripts[0]).resolve(strict=True)
@@ -885,7 +1002,12 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
         raise ReplyError("foreground Codex rollout has an invalid thread id")
     _parse_transcript("codex", str(transcript), conversation_id)
 
-    if _process_start_identity(pid) != start_identity or native_scope._open_codex_rollouts(pid) != [str(transcript)]:
+    if _process_start_identity(pid) != start_identity:
+        raise ReplyError("foreground Codex session changed during transcript recovery")
+    if from_daemon:
+        if str(transcript) not in native_scope._open_codex_daemon_rollouts(foreground_cwd):
+            raise ReplyError("foreground Codex daemon session changed during transcript recovery")
+    elif native_scope._open_codex_rollouts(pid) != [str(transcript)]:
         raise ReplyError("foreground Codex session changed during transcript recovery")
     process = native_scope._run_rex_process(rex_session, rex_block)
     if native_scope._recognized_agent(process) != "codex" or native_scope._foreground_pid(process) != pid:
@@ -909,7 +1031,67 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
     return current_path, current
 
 
-def _current_or_recover_binding(pid: int, agent: str, rex_session: str, rex_block: str) -> Tuple[Path, Dict[str, Any]]:
+def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Path, Dict[str, Any]]:
+    """Bind the active Antigravity conversation open by this pane's exact foreground agy PID."""
+    import native_scope
+
+    process = native_scope._run_rex_process(rex_session, rex_block)
+    if native_scope._recognized_agent(process) != "agy" or native_scope._foreground_pid(process) != pid:
+        raise ReplyError("Rex foreground Antigravity process changed; refusing transcript recovery")
+    info = native_scope._process_info(pid)
+    start_identity = _process_start_identity(pid)
+    if native_scope._agent_path(info.path) != "agy" or info.start_identity != start_identity:
+        raise ReplyError("foreground Antigravity process identity changed; refusing transcript recovery")
+
+    found = native_scope._open_agy_conversations(pid)
+    candidates = found["db"] or found["brain"]
+    if not candidates:
+        raise ReplyError("no Antigravity transcript is open by the foreground PID; start a turn and retry")
+
+    def _mtime_ns(item):
+        try:
+            return os.stat(item[1]).st_mtime_ns
+        except OSError:
+            return -1
+
+    conversation_id, transcript_str = max(candidates, key=_mtime_ns)
+    transcript = Path(transcript_str).resolve(strict=True)
+    _parse_transcript("agy", str(transcript), conversation_id)
+
+    if _process_start_identity(pid) != start_identity:
+        raise ReplyError("foreground Antigravity process changed during transcript recovery")
+    process = native_scope._run_rex_process(rex_session, rex_block)
+    if native_scope._recognized_agent(process) != "agy" or native_scope._foreground_pid(process) != pid:
+        raise ReplyError("Rex foreground Antigravity process changed during transcript recovery")
+
+    record = register_binding("agy", pid, rex_session, rex_block, conversation_id, str(transcript))
+    binding_path = _binding_path(_state_directory(), pid, start_identity)
+    current_path, current = _current_binding(pid, "agy", rex_session, rex_block)
+    if current_path != binding_path or current != record or current.get("conversation_id") != conversation_id:
+        raise ReplyError("Antigravity binding changed during transcript recovery")
+    return current_path, current
+
+
+def _current_or_recover_binding(pid: int, agent: str, rex_session: str, rex_block: str,
+                                allow_refresh: bool = False) -> Tuple[Path, Dict[str, Any]]:
+    if agent == "agy":
+        if allow_refresh:
+            try:
+                return _recover_agy_binding(pid, rex_session, rex_block)
+            except ReplyError as error:
+                if not str(error).startswith("no Antigravity transcript is open"):
+                    raise
+                return _current_binding(pid, agent, rex_session, rex_block)
+        try:
+            binding_path, record = _current_binding(pid, agent, rex_session, rex_block)
+        except ReplyError as error:
+            if not str(error).startswith("no active reply binding"):
+                raise
+            return _recover_agy_binding(pid, rex_session, rex_block)
+        else:
+            if Path(record["transcript_path"]).exists() or record.get("pending") is True:
+                return binding_path, record
+            return _recover_agy_binding(pid, rex_session, rex_block)
     if agent != "codex":
         return _current_binding(pid, agent, rex_session, rex_block)
     try:
@@ -1051,25 +1233,27 @@ def _env_token(name: str) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Read oldest-first Rex assistant replies from an exact Codex or Claude session.")
+    parser = argparse.ArgumentParser(description="Read oldest-first Rex assistant replies from an exact Codex, Claude, or Antigravity session.")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command in ("replies", "validate"):
         sub = subparsers.add_parser(command)
-        sub.add_argument("--agent", choices=("codex", "claude"), required=True)
+        sub.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
         sub.add_argument("--pid", type=int, required=True)
         sub.add_argument("--session", required=True, dest="rex_session")
         sub.add_argument("--block", required=True, dest="rex_block")
         if command == "validate":
             sub.add_argument("--conversation", required=True, dest="conversation_id")
+        else:
+            sub.add_argument("--include-prompts", action="store_true", dest="include_prompts")
     register = subparsers.add_parser("register")
-    register.add_argument("--agent", choices=("codex", "claude"), required=True)
+    register.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
     register.add_argument("--pid", type=int, required=True)
     register.add_argument("--session", required=True, dest="rex_session")
     register.add_argument("--block", required=True, dest="rex_block")
     register.add_argument("--conversation", required=True, dest="conversation_id")
     register.add_argument("--transcript", required=True, dest="transcript_path")
     unregister = subparsers.add_parser("unregister")
-    unregister.add_argument("--agent", choices=("codex", "claude"), required=True)
+    unregister.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
     unregister.add_argument("--pid", type=int, required=True)
     unregister.add_argument("--session", required=True, dest="rex_session")
     unregister.add_argument("--block", required=True, dest="rex_block")
@@ -1112,11 +1296,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             print(json.dumps({"valid": True, "sessionId": record["conversation_id"]}, separators=(",", ":")))
             return 0
-        binding_path, record = _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block)
+        binding_path, record = _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block, allow_refresh=True)
         if record.get("pending") is True and not Path(record["transcript_path"]).exists():
             replies = []  # New native sessions may not persist their file until the first turn.
         else:
-            replies = _parse_transcript(args.agent, record["transcript_path"], record["conversation_id"])
+            replies = _parse_transcript(
+                args.agent,
+                record["transcript_path"],
+                record["conversation_id"],
+                include_prompts=getattr(args, "include_prompts", False),
+            )
         _ensure_binding_unchanged(binding_path, args.pid, record)
         print(json.dumps({"sessionId": record["conversation_id"], "replies": replies}, ensure_ascii=False, separators=(",", ":")))
         return 0

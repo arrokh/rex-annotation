@@ -7,35 +7,48 @@ add “keep it until the backfill is verified,” and insert the quote and comme
 into the original conversation’s draft. You can review the draft before sending.
 
 Rex Annotation is a keyboard-first plugin for [Rex](https://www.superlogical.com/rex)
-on **macOS**. It opens a Neovim annotation pane and supports **Pi, Codex CLI,
-and Claude Code (including CUX)**. Other terminal panes support copy-only annotation.
+on **macOS**. It opens a Neovim annotation pane with a self-contained theme and
+supports **Antigravity (`agy`), Pi, Codex CLI, and Claude Code (including CUX)**.
+Other terminal panes support copy-only annotation.
 
-[Quick start](#quick-start) · [Usage](docs/usage.md) · [Troubleshooting](docs/setup.md#common-fixes) · [All docs](docs/README.md)
+[Quick start](#quick-start) · [Amber setup](#amber-plugin-manager) · [Usage](docs/usage.md) · [Troubleshooting](docs/setup.md#common-fixes) · [All docs](docs/README.md)
 
 ![Rex Annotation demo: pick a Pi reply, select a line, add a comment, preview the Markdown, and insert it without sending](docs/assets/rex-annotation-demo.gif)
 
 The demo uses a synthetic reply and a simulated draft. No model request is made.
 
+## Amber plugin manager
+
+Add to `~/.config/rex/init.lua` inside `amber.setup({ plugins = { ... } })`:
+
+```lua
+{
+  "arrokh/rex-annotation", -- or your fork
+  build = "python3 scripts/install.py --hooks-only",
+  opts = {
+    key = "ctrl+h>r",          -- string, list of chords, or false
+    auto_open_latest = true,   -- open the newest reply immediately (Esc returns to picker)
+    heading = nil,             -- custom top heading, or false to omit
+    strip_file_urls = true,    -- simplify [label](file://...) links in quoted replies
+    background = "#161922",    -- floating layer backdrop matching the bundled theme
+    summary = true,            -- async 1-line picker summaries via /usr/bin/fm (or { cmd = { ... } }, or false)
+  },
+}
+```
+
+Then run `amber install` (which also wires detected agent hooks via `--hooks-only` without touching `init.lua`).
+
 ## Quick start
 
-1. Install **Rex with its `rex` CLI**, **Homebrew**, and **one supported agent**.
-   See [requirements and supported versions](docs/setup.md#required-tools).
-2. Run these commands. Homebrew installs the plugin, Python, and Neovim;
-   `rex-annotation install` configures Rex and the supported agents it finds on PATH.
-
-   ```sh
-   brew tap arrokh/rex-annotation https://github.com/arrokh/rex-annotation &&
-   brew install arrokh/rex-annotation/rex-annotation &&
-   rex-annotation install &&
-   rex-annotation status
-   ```
-
-3. Open Rex and start a new `pi`, `codex`, `claude`, or `cux` process in a pane.
-   Once it has a reply, press **Ctrl+S, then o**. Pick a reply with `j` / `k`
-   and **Enter**.
-4. Press `v` or `V` to select text, then **Enter** to comment. Press **Enter**
-   again to save. Use `p` to preview and **Shift+Enter** to insert without
-   submitting. **Ctrl+Enter** sends immediately instead.
+1. Open Rex and start `agy`, `pi`, `codex`, `claude`, or `cux` in a pane.
+   Once it has a reply, press your trigger key (default **Ctrl+S, then o**, or your configured `opts.key`).
+2. The newest reply opens immediately. Press **`Esc`** to open the Reply Picker
+   with live Markdown preview (`Ctrl+D` / `Ctrl+U` scrolls preview; `Esc` again closes).
+   On macOS, `/usr/bin/fm` asynchronously replaces generic first-line excerpts with cached one-line summaries.
+3. Navigate Markdown headings with **`]]`** / **`[[`** (or **`]h`** / **`[h`**; works in Visual mode too: `V]]`).
+4. Press `v` or `V` to select text, then **Enter** to comment — or press **`c`** for an unquoted general comment.
+   Press **Enter** again to save. Use `p` to preview, `y` to copy, **Shift+Enter** to insert without
+   submitting, or **Ctrl+Enter** to send immediately.
 
 [Install from source](docs/setup.md#source-checkout) · [Upgrade](docs/homebrew.md#install-or-upgrade) · [Full key reference](docs/usage.md#key-reference)
 

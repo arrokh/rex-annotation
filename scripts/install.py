@@ -248,6 +248,26 @@ def plan_codex(home):
     return plan
 
 
+def plan_agy(home):
+    hooks_file = home / ".gemini/config/hooks.json"
+    try:
+        config = json.loads(hooks_file.read_text()) if hooks_file.exists() else {}
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Invalid Antigravity hooks file {hooks_file}: {error}; no files changed")
+    if not isinstance(config, dict):
+        raise ValueError(f"Invalid Antigravity hooks object in {hooks_file}; no files changed")
+    command = "python3 " + shlex.quote(str(ROOT / "integrations/agy/hooks/register.py"))
+    config["rex-annotation"] = {
+        "SessionStart": [{"type": "command", "command": command, "timeout": 5}],
+        "PreInvocation": [{"type": "command", "command": command, "timeout": 5}],
+        "Stop": [{"type": "command", "command": command, "timeout": 5}],
+    }
+    content = json.dumps(config, indent=2) + "\n"
+    if hooks_file.exists() and hooks_file.read_text() == content:
+        return []
+    return [("file", hooks_file, content)]
+
+
 def plan_cli(home):
     destination = home / ".local/bin/rex-annotation"
     if destination.is_symlink() and destination.resolve() == (ROOT / "bin/rex-annotation").resolve():
@@ -340,19 +360,21 @@ def _activate_rex(required=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rex", action="store_true", help="install only the Rex loader unless agent options are also supplied")
+    parser.add_argument("--hooks-only", action="store_true", help="configure detected/selected agent hooks without touching Rex init.lua or CLI symlinks (for Amber build)")
     parser.add_argument("--pi", action="store_true", help="register this root package with Pi")
     parser.add_argument("--codex", action="store_true", help="link the Codex skill and merge its native hooks")
     parser.add_argument("--claude", action="store_true", help="merge automatic lifecycle hooks into Claude settings")
-    parser.add_argument("--all", action="store_true", help="configure Pi, Codex, and Claude along with Rex")
+    parser.add_argument("--agy", action="store_true", help="merge automatic lifecycle hooks into Antigravity hooks.json")
+    parser.add_argument("--all", action="store_true", help="configure Pi, Codex, Claude, and Antigravity along with Rex")
     parser.add_argument("--detect", action="store_true", help="detect installed agent CLIs (the default without selection flags)")
     parser.add_argument("--reload-rex", action="store_true", help="check and reload Rex config after setup; never reload an agent")
     args = parser.parse_args(argv)
     home = Path.home()
-    selected = {name for name in ("pi", "codex", "claude") if getattr(args, name)}
+    selected = {name for name in ("pi", "codex", "claude", "agy") if getattr(args, name)}
     if args.all:
-        selected.update(("pi", "codex", "claude"))
+        selected.update(("pi", "codex", "claude", "agy"))
     if args.detect or not (selected or args.all or args.rex):
-        detected = {name for name in ("pi", "codex", "claude") if shutil.which(name)}
+        detected = {name for name in ("pi", "codex", "claude", "agy") if shutil.which(name)}
         if shutil.which("cux"):
             detected.add("claude")
         selected.update(detected)
@@ -361,14 +383,17 @@ def main(argv=None):
         for name in sorted(selected):
             available = shutil.which(name) or (name == "claude" and shutil.which("cux"))
             if not available:
-                label = "Claude Code or CUX" if name == "claude" else name
+                label = "Claude Code or CUX" if name == "claude" else ("Antigravity (agy)" if name == "agy" else name)
                 raise ValueError(f"{label} CLI is not available on PATH; install it before selecting this integration")
-        plan = plan_rex(home)
+        plan = [] if args.hooks_only else plan_rex(home)
         if "codex" in selected:
             plan += plan_codex(home)
         if "claude" in selected:
             plan += plan_claude(home)
-        plan += plan_cli(home)
+        if "agy" in selected:
+            plan += plan_agy(home)
+        if not args.hooks_only:
+            plan += plan_cli(home)
         # Validate and prepare the local changes before invoking a selected agent CLI.
         if "pi" in selected:
             _install_pi()
@@ -376,11 +401,14 @@ def main(argv=None):
         if "codex" in selected:
             from codex_setup import configure_codex
             print(configure_codex(ROOT, home)["detail"])
-        reloaded = _activate_rex(required=args.reload_rex)
+        reloaded = False if args.hooks_only else _activate_rex(required=args.reload_rex)
     except (OSError, ValueError) as error:
         parser.exit(1, "Setup incomplete: " + str(error) + "\n")
-    print("Rex config reloaded. No agent process was reloaded." if reloaded else
-          "Rex is not running; saved config will load when Rex starts. No agent process was reloaded.")
+    if args.hooks_only:
+        print("Agent hooks configured (Rex config untouched for Amber).")
+    else:
+        print("Rex config reloaded. No agent process was reloaded." if reloaded else
+              "Rex is not running; saved config will load when Rex starts. No agent process was reloaded.")
     print("Next: rex-annotation status (read-only checks with specific fixes)")
     if "codex" in selected:
         print("Codex lifecycle hooks are enabled and this integration's exact definitions are trusted.")
@@ -389,9 +417,12 @@ def main(argv=None):
     if "claude" in selected:
         config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or str(home / ".claude")).expanduser()
         print(f"Claude lifecycle hooks merged into {config_dir / 'settings.json'}; trust and hook-disable policies were not changed.")
-    configured = ", ".join("Claude/CUX" if name == "claude" else name for name in sorted(selected))
+    if "agy" in selected:
+        print(f"Antigravity lifecycle hooks merged into {home / '.gemini/config/hooks.json'}; existing agy processes also work via PID inspection.")
+    labels = {"claude": "Claude/CUX", "agy": "Antigravity"}
+    configured = ", ".join(labels.get(name, name) for name in sorted(selected))
     print("Ready for new sessions: " + (configured or "Rex") + ".")
-    print("Use normal codex/claude/cux commands from a Rex pane; CUX uses the Claude integration. Existing agent processes stay untouched.")
+    print("Use normal codex/claude/cux/agy commands from a Rex pane; existing agent processes stay untouched.")
     return 0
 
 

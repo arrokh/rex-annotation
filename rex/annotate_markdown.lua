@@ -11,16 +11,18 @@ function M.apply(buf, lines)
     end
   end
   local function conceal(row, first, last)
-    vim.api.nvim_buf_set_extmark(buf, ns, row, first, {
-      end_col = last, conceal = "", priority = 81, hl_group = "RexMarkdownMarker",
-    })
+    if first < last then
+      vim.api.nvim_buf_set_extmark(buf, ns, row, first, {
+        end_col = last, priority = 81, hl_group = "Comment",
+      })
+    end
   end
   local function inline(row, text, hide)
     if #text > 8192 then return end -- Keep very long generated lines cheap to open.
     -- Recognize simple inline spans, not nested or reference-style links.
     local patterns = {
       { "`([^`]+)`", "RexMarkdownInlineCode", 1 },
-      { "%*%*([^*]+)%*%*", "RexMarkdownHeading", 2 },
+      { "%*%*([^*]+)%*%*", "RexMarkdownBold", 2 },
       { "%[([^%[%]]+)%]%([^%s()]+%)", "RexMarkdownLink", 1 },
     }
     -- Process each style independently so a link inside bold keeps its label.
@@ -105,12 +107,13 @@ function M.apply(buf, lines)
   local function block(row, group)
     vim.api.nvim_buf_set_extmark(buf, ns, row, 0, { line_hl_group = group, priority = 75 })
   end
-  vim.api.nvim_set_hl(0, "RexMarkdownHeading", { bold = true })
-  vim.api.nvim_set_hl(0, "RexMarkdownMarker", { link = "Special" })
-  vim.api.nvim_set_hl(0, "RexMarkdownQuote", { italic = true })
-  vim.api.nvim_set_hl(0, "RexMarkdownCode", { link = "NormalFloat" })
-  vim.api.nvim_set_hl(0, "RexMarkdownInlineCode", { link = "String" })
-  vim.api.nvim_set_hl(0, "RexMarkdownLink", { underline = true })
+  vim.api.nvim_set_hl(0, "RexMarkdownHeading", { bold = true, default = true })
+  vim.api.nvim_set_hl(0, "RexMarkdownBold", { bold = true, default = true })
+  vim.api.nvim_set_hl(0, "RexMarkdownMarker", { link = "Special", default = true })
+  vim.api.nvim_set_hl(0, "RexMarkdownQuote", { italic = true, default = true })
+  vim.api.nvim_set_hl(0, "RexMarkdownCode", { link = "NormalFloat", default = true })
+  vim.api.nvim_set_hl(0, "RexMarkdownInlineCode", { link = "String", default = true })
+  vim.api.nvim_set_hl(0, "RexMarkdownLink", { underline = true, default = true })
   local fence, table_end
   for i, text in ipairs(lines) do
     local row = i - 1
@@ -152,6 +155,30 @@ function M.apply(buf, lines)
       end
     end
   end
+end
+
+function M.headings(lines)
+  local result = {}
+  local fence
+  for i, text in ipairs(lines) do
+    local indent, run, rest = text:match("^( *)(`+)(.*)$")
+    if not run then indent, run, rest = text:match("^( *)(~+)(.*)$") end
+    local marker = run and #indent <= 3 and #run >= 3 and run:sub(1, 1)
+    if fence then
+      if marker == fence.char and #run >= fence.length and not rest:find("%S") then
+        fence = nil
+      end
+    elseif marker and (marker ~= "`" or not rest:find("`", 1, true)) then
+      fence = { char = marker, length = #run }
+    else
+      local padding, heading = text:match("^( *)(#+)[ \t]+")
+      if not heading then padding, heading = text:match("^( *)(#+)$") end
+      if heading and #padding <= 3 and #heading <= 6 then
+        result[#result + 1] = i
+      end
+    end
+  end
+  return result
 end
 
 return M

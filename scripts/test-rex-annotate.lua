@@ -265,7 +265,7 @@ test("notes across replies survive Back and preview and insert as one draft", fu
   vim.fn.confirm = original_confirm
   assert(not ok and tostring(err):find("Annotations kept open", 1, true))
 
-  local payload = "# Terminal annotations\n\n## Reply 1\n\n> newest\n\nFeedback: first"
+  local payload = "Feedback on your previous replies:\n\n## Reply 1\n\n> newest\n\nFeedback: first"
     .. "\n\n## Reply 2\n\n> older\n\nFeedback: edited"
   local cursor = vim.api.nvim_win_get_cursor(0)
   vim.fn.feedkeys("p", "xt")
@@ -487,12 +487,14 @@ test("Markdown reply decorates inline links, code, and tables without changing q
     local details = mark[4]
     if mark[2] == 0 then
       styles[details.hl_group] = true
-      if details.conceal ~= nil then hidden = hidden + 1 end
+      if details.hl_group == "Comment" then hidden = hidden + 1 end
     elseif details.virt_text_pos == "inline" then aligned = true end
   end
-  assert(styles.RexMarkdownLink and styles.RexMarkdownHeading and styles.RexMarkdownInlineCode)
+  assert(styles.RexMarkdownLink and styles.RexMarkdownBold and styles.RexMarkdownInlineCode)
   assert(hidden >= 6 and aligned)
-  eq(2, vim.wo.conceallevel)
+  eq(0, vim.wo.conceallevel)
+  eq(true, vim.wo.linebreak)
+  eq(true, vim.wo.breakindent)
   vim.fn.feedkeys("ggV" .. vim.keycode("<CR><C-y>"), "xt")
   assert(session:payload():find(first, 1, true))
   eq(snapshot, table.concat(vim.api.nvim_buf_get_lines(session.source, 0, -1, false), "\n"))
@@ -618,6 +620,7 @@ test("note colors pair each quote and label, update on edit, and leave Visual al
     end
   end
   vim.o.background = original
+  vim.api.nvim_exec_autocmds("OptionSet", { pattern = "background" })
   vim.fn.feedkeys("gg0" .. vim.keycode("<C-e>") .. vim.keycode("<C-n>"), "xt")
   eq({ "RexAnnotationNo", "RexAnnotationNo", "RexAnnotationComment" }, groups())
   eq(visual, vim.api.nvim_get_hl(0, { name = "Visual", link = false }))
@@ -771,7 +774,7 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   }
   local xdg_config_home = vim.env.XDG_CONFIG_HOME
   vim.env.XDG_CONFIG_HOME = vim.fn.getcwd()
-  dofile(root .. "annotate.lua")
+  dofile(root .. "annotate.lua").setup()
   eq("annotate_open", bindings["ctrl+s>o"])
   eq("annotate_open", bindings["cmd+shift+o"])
   eq("annotate_open", bindings["cmd+shift+[KeyO]"])
@@ -1084,6 +1087,200 @@ test("startup failure displays multiline actionable errors without a scratch-buf
   local quit = vim.fn.maparg("q", "n", false, true)
   eq(1, quit.buffer)
   assert(type(quit.callback) == "function")
+end)
+
+test("Antigravity agy process is recognized and single-reply drafts omit Terminal annotations header", function()
+  local identity = core.identity({ foreground = { pid = 99, path = "/Users/mike/.local/bin/agy", argv0 = "agy" } })
+  eq("Antigravity", identity and identity.agent)
+  local drafts = core.reply_drafts("b", 2)
+  drafts.for_reply(1):add("Drop old table", "Keep it")
+  eq("> Drop old table\n\nFeedback: Keep it", drafts.format())
+  local custom = core.reply_drafts("b", 2, "## Notes")
+  custom.for_reply(1):add("Drop old table", "Keep it")
+  eq("## Notes\n\n> Drop old table\n\nFeedback: Keep it", custom.format())
+end)
+
+test("reply picker shows a live preview split that follows cursor movement and closes cleanly", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local quits = 0
+  local picker = view.pick_replies({
+    { timestamp = "2026-12-06T12:00:00Z", text = "## Older\nBody of older reply" },
+    { timestamp = "2026-12-06T13:00:00Z", text = "## Newest\nBody of newest reply" },
+  }, { block_id = "b" }, { quit = function() quits = quits + 1 end }, "Antigravity")
+  local wins = vim.api.nvim_tabpage_list_wins(0)
+  eq(2, #wins)
+  local preview_buf = vim.api.nvim_win_get_buf(wins[2])
+  eq({ "## Newest", "Body of newest reply" }, vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false))
+  vim.fn.feedkeys("j", "xt")
+  vim.cmd("doautocmd CursorMoved")
+  eq({ "## Older", "Body of older reply" }, vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false))
+  local session = picker.select(3)
+  eq(2, #vim.api.nvim_tabpage_list_wins(0)) -- header + reply view, preview split closed
+  assert(session:close(false, true))
+  eq(2, #vim.api.nvim_tabpage_list_wins(0)) -- picker + reopened preview split
+  vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
+  eq(1, quits)
+  eq(1, #vim.api.nvim_tabpage_list_wins(0))
+end)
+
+test("picker updates reply rows asynchronously from summarizer, caches to disk, and preserves extmarks", function()
+  vim.cmd("only")
+  local summary = dofile(root .. "annotate_summary.lua")
+  eq("Refactored plugin for Amber", summary.clean_summary('  - Summary: "Refactored plugin for Amber"\nSecond line ignored'))
+  eq(nil, summary.clean_summary("   \n  "))
+
+  local view = dofile(root .. "annotate_view.lua")
+  local cache_home = vim.fn.tempname()
+  local state_home = vim.fn.tempname()
+  local calls = {}
+  local pending_callbacks = {}
+  local fake_system = function(cmd, opts, on_exit)
+    calls[#calls + 1] = { cmd = cmd, stdin = opts.stdin }
+    pending_callbacks[#pending_callbacks + 1] = on_exit
+    return { kill = function() end }
+  end
+  local replies = {
+    { id = "r1", timestamp = "2026-12-06T12:00:00Z", text = "## 1. Summary\nInstalled rex-annotation via Homebrew." },
+    { id = "r2", timestamp = "2026-12-06T13:00:00Z", text = "## 1. Summary\nAdded Antigravity harness support and live preview." },
+  }
+  local picker = view.pick_replies(replies, {
+    block_id = "b",
+    summary = { cache_home = cache_home, system = fake_system, concurrency = 2 },
+  }, { quit = function() end }, "Antigravity", "conv-summary-test", state_home)
+
+  -- Frame 0 shows raw excerpts while 2 async jobs are pending.
+  local lines_before = vim.api.nvim_buf_get_lines(picker.picker, 0, -1, false)
+  assert(lines_before[3]:find("## 1. Summary", 1, true), lines_before[3])
+  eq(2, #calls)
+
+  -- Complete job 1 (newest reply, row 3) with a summary and job 2 (older reply, row 4) with a failure.
+  pending_callbacks[1]({ code = 0, stdout = '"Added Antigravity support and live picker preview"\n' })
+  pending_callbacks[2]({ code = 1, stdout = "" })
+  vim.wait(200, function()
+    return vim.api.nvim_buf_get_lines(picker.picker, 2, 3, false)[1]:find("Added Antigravity support", 1, true) ~= nil
+  end, 10)
+
+  local lines_after = vim.api.nvim_buf_get_lines(picker.picker, 0, -1, false)
+  assert(lines_after[3]:find("Added Antigravity support and live picker preview", 1, true), lines_after[3])
+  -- Failed job keeps raw excerpt untouched.
+  assert(lines_after[4]:find("## 1. Summary", 1, true), lines_after[4])
+  vim.fn.feedkeys("q", "xt")
+
+  -- Second open hits disk cache for r2 immediately (only r1 needs a fresh call).
+  calls = {}
+  pending_callbacks = {}
+  local picker2 = view.pick_replies(replies, {
+    block_id = "b",
+    summary = { cache_home = cache_home, system = fake_system, concurrency = 2 },
+  }, { quit = function() end }, "Antigravity", "conv-summary-test", state_home)
+  local cached_lines = vim.api.nvim_buf_get_lines(picker2.picker, 0, -1, false)
+  assert(cached_lines[3]:find("Added Antigravity support and live picker preview", 1, true), cached_lines[3])
+  eq(1, #calls)
+  vim.fn.feedkeys("q", "xt")
+  vim.fn.delete(cache_home, "rf")
+  vim.fn.delete(state_home, "rf")
+end)
+
+test("bundled theme applies dark and light palettes without external plugins", function()
+  local theme = dofile(root .. "annotate_theme.lua")
+  theme.apply("dark")
+  eq(true, vim.o.termguicolors)
+  local dark_normal = vim.api.nvim_get_hl(0, { name = "Normal" })
+  local dark_heading = vim.api.nvim_get_hl(0, { name = "RexMarkdownHeading" })
+  eq(0x161922, dark_normal.bg)
+  eq(0x7aa2f7, dark_heading.fg)
+  eq(true, dark_heading.bold)
+  theme.apply("light")
+  local light_normal = vim.api.nvim_get_hl(0, { name = "Normal" })
+  eq(0xf8f9fc, light_normal.bg)
+  theme.apply("dark")
+end)
+
+test("Markdown heading jumps navigate ATX headings, skip fenced code comments, and work in Visual mode", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local doc = table.concat({
+    "Intro",
+    "## First",
+    "```python",
+    "# comment inside fence",
+    "```",
+    "### Second",
+    "body",
+    "## Third",
+    "tail",
+  }, "\n")
+  local session = view.open(doc, { block_id = "b" }, {}, "Antigravity REPLY", function() return true end)
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.fn.feedkeys("]]", "xt")
+  eq(2, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys("]]", "xt")
+  eq(6, vim.api.nvim_win_get_cursor(0)[1]) -- skipped line 4 inside fenced code
+  vim.fn.feedkeys("]h", "xt")
+  eq(8, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys("]]", "xt")
+  eq(2, vim.api.nvim_win_get_cursor(0)[1]) -- wrapped cleanly to first heading
+  vim.fn.feedkeys("[[", "xt")
+  eq(8, vim.api.nvim_win_get_cursor(0)[1]) -- wrapped cleanly to last heading
+  vim.fn.feedkeys("2[h", "xt")
+  eq(2, vim.api.nvim_win_get_cursor(0)[1]) -- count=2 jumps back 2 headings
+  -- Visual mode extends to next heading and clamps to EOF without wrapping backward.
+  vim.api.nvim_win_set_cursor(0, { 6, 0 })
+  vim.fn.feedkeys("V]]", "xt")
+  eq(8, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys("]]", "xt")
+  eq(9, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
+  session:close(true)
+end)
+
+test("general comments, file:// quote cleanup, prompt-aware summarizer, and picker preview scrolling", function()
+  vim.cmd("only")
+  -- 1. file:// URLs stripped in reply quotes while https:// links stay intact.
+  local drafts = core.reply_drafts("b", 1)
+  local d = drafts.for_reply(1)
+  d:add("Updated [config.jsonnet](file:///Users/mike/foo/config.jsonnet) and [docs](https://example.com/)", "Looks good")
+  d:add_general("Proceed with Option B after those changes.")
+  eq("> Updated config.jsonnet and [docs](https://example.com/)\n\nFeedback: Looks good\n\nProceed with Option B after those changes.",
+    drafts.format())
+
+  -- 2. General comment via `c` in reply view + visible in `m` manager without range errors.
+  local view = dofile(root .. "annotate_view.lua")
+  local session = view.open("Line one\nLine two", { block_id = "b" }, {}, "Antigravity REPLY", function() return true end)
+  vim.fn.feedkeys("cOverall looks great" .. vim.keycode("<CR>"), "xt")
+  eq(1, #session.draft.notes)
+  eq(true, session.draft.notes[1].general)
+  assert(session:payload():find("Overall looks great", 1, true))
+  vim.fn.feedkeys("m", "xt")
+  eq({ "[1] General  Overall looks great" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  vim.fn.feedkeys("q", "xt")
+  session:close(true)
+
+  -- 3. Prompt-aware summarizer input includes User request context.
+  local summary = dofile(root .. "annotate_summary.lua")
+  local prepared = summary.prepare_prompt({ prompt = "Fix the wrapping bug", text = "Enabled linebreak and breakindent." })
+  assert(prepared:find("User request: Fix the wrapping bug", 1, true), prepared)
+  assert(prepared:find("Assistant reply:\nEnabled linebreak", 1, true), prepared)
+
+  -- 4. Picker Ctrl+D / Ctrl+U scrolls live preview split without moving picker cursor.
+  vim.cmd("only")
+  local long_lines = {}
+  for i = 1, 60 do long_lines[i] = "Line " .. i end
+  local picker = view.pick_replies({
+    { timestamp = "2026-12-06T13:00:00Z", text = table.concat(long_lines, "\n") },
+  }, { block_id = "b" }, { quit = function() end }, "Antigravity")
+  local wins = vim.api.nvim_tabpage_list_wins(0)
+  eq(2, #wins)
+  local preview_win = wins[2]
+  local top_before = vim.api.nvim_win_call(preview_win, function() return vim.fn.line("w0") end)
+  vim.fn.feedkeys(vim.keycode("<C-d>"), "xt")
+  local top_after = vim.api.nvim_win_call(preview_win, function() return vim.fn.line("w0") end)
+  assert(top_after > top_before, "expected Ctrl+D to scroll preview window")
+  vim.fn.feedkeys(vim.keycode("<C-u>"), "xt")
+  local top_back = vim.api.nvim_win_call(preview_win, function() return vim.fn.line("w0") end)
+  eq(top_before, top_back)
+  vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
 end)
 
 print("PASS " .. passed .. " Rex annotation tests")

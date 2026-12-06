@@ -227,6 +227,282 @@ def _open_codex_rollouts(pid: int):
     return sorted(matches)
 
 
+def _codex_home() -> str:
+    return os.path.expanduser(os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"))
+
+
+def _codex_daemon_pid() -> Optional[int]:
+    """Return the live user-owned Codex app-server-daemon PID when Codex 0.174+ uses one."""
+    pid_file = os.path.join(_codex_home(), "app-server-daemon", "daemon.pid")
+    try:
+        info_stat = os.lstat(pid_file)
+        if not stat.S_ISREG(info_stat.st_mode) or info_stat.st_uid != os.geteuid():
+            return None
+        with open(pid_file, "r", encoding="utf-8") as stream:
+            data = json.loads(stream.read(8192))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    pid = data.get("pid") if isinstance(data, dict) else None
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        proc = _process_info(pid)
+    except (ReplyError, OSError):
+        return None
+    if _agent_path(proc.path) != "codex":
+        return None
+    identity = data.get("processIdentity") if isinstance(data, dict) else None
+    if sys.platform == "darwin" and isinstance(identity, dict):
+        start_sec = identity.get("startSeconds")
+        if isinstance(start_sec, int) and not proc.start_identity.startswith("darwin:{}:".format(start_sec)):
+            return None
+    return pid
+
+
+def _is_codex_daemon_ancestor(hook_pid: int) -> bool:
+    daemon_pid = _codex_daemon_pid()
+    if daemon_pid is None or hook_pid <= 0:
+        return False
+    try:
+        daemon_info = _process_info(daemon_pid)
+    except (ReplyError, OSError):
+        return False
+    current_pid = hook_pid
+    visited = set()
+    for _ in range(MAX_ANCESTRY_DEPTH):
+        if current_pid in visited or current_pid <= 1:
+            return False
+        visited.add(current_pid)
+        if current_pid == daemon_pid:
+            try:
+                return _process_info(current_pid).start_identity == daemon_info.start_identity
+            except (ReplyError, OSError):
+                return False
+        try:
+            current_pid = _process_info(current_pid).parent_pid
+        except (ReplyError, OSError):
+            return False
+    return False
+
+
+def _codex_thread_metadata(rollout_paths: List[str]) -> Dict[str, Dict[str, Optional[str]]]:
+    """Read thread_source and cwd for rollout paths from state_5.sqlite (fallback: session_meta)."""
+    import sqlite3
+
+    by_id: Dict[str, str] = {}
+    for path in rollout_paths:
+        match = CODEX_ROLLOUT.fullmatch(os.path.basename(path))
+        if match:
+            by_id[match.group(4).lower()] = path
+    meta: Dict[str, Dict[str, Optional[str]]] = {}
+    db_path = os.path.join(_codex_home(), "state_5.sqlite")
+    if by_id and os.path.isfile(db_path):
+        try:
+            conn = sqlite3.connect("file:{}?mode=ro".format(db_path), uri=True, timeout=1.0)
+            try:
+                placeholders = ",".join("?" for _ in by_id)
+                rows = conn.execute(
+                    "SELECT id, thread_source, cwd FROM threads WHERE lower(id) IN ({})".format(placeholders),
+                    list(by_id.keys()),
+                ).fetchall()
+                for tid, thread_source, thread_cwd in rows:
+                    path = by_id.get(str(tid).lower())
+                    if path:
+                        meta[path] = {"thread_source": thread_source, "cwd": thread_cwd}
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            pass
+    for path in rollout_paths:
+        if path in meta:
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as stream:
+                first_line = stream.readline(65536)
+            entry = json.loads(first_line)
+            payload = entry.get("payload") if isinstance(entry, dict) else None
+            if isinstance(payload, dict):
+                source = payload.get("source")
+                is_subagent = isinstance(source, dict) and "subagent" in source
+                meta[path] = {
+                    "thread_source": "subagent" if is_subagent else "user",
+                    "cwd": payload.get("cwd") if isinstance(payload.get("cwd"), str) else None,
+                }
+        except (OSError, json.JSONDecodeError):
+            continue
+    return meta
+
+
+def _open_codex_daemon_rollouts(cwd: Optional[str] = None) -> List[str]:
+    """Return open user-thread Codex rollouts held by the shared app-server-daemon."""
+    daemon_pid = _codex_daemon_pid()
+    if daemon_pid is None:
+        return []
+    try:
+        rollouts = _open_codex_rollouts(daemon_pid)
+    except ReplyError:
+        return []
+    if not rollouts:
+        return []
+    meta = _codex_thread_metadata(rollouts)
+    target_cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else None
+    matched = []
+    for path in rollouts:
+        info = meta.get(path, {})
+        thread_source = info.get("thread_source")
+        if thread_source is not None and thread_source != "user":
+            continue
+        if target_cwd:
+            thread_cwd = info.get("cwd")
+            if not thread_cwd or os.path.realpath(thread_cwd) != target_cwd:
+                continue
+        matched.append(path)
+    return matched
+
+
+def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
+    """Return active conversation DBs and brain dirs open by this exact Antigravity PID."""
+    import uuid
+
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise ReplyError("Antigravity PID must be a positive integer")
+    process = _process_info(pid)
+    if _agent_path(process.path) != "agy":
+        raise ReplyError("foreground process is not Antigravity")
+    start_identity = process.start_identity
+    names = []
+
+    if sys.platform.startswith("linux"):
+        directory = "/proc/{}/fd".format(pid)
+        try:
+            descriptors = os.listdir(directory)
+        except OSError as error:
+            raise ReplyError("cannot inspect foreground Antigravity files: {}".format(error))
+        if len(descriptors) > 8192:
+            raise ReplyError("foreground Antigravity has too many open files to inspect safely")
+        for descriptor in descriptors:
+            try:
+                names.append(os.readlink(os.path.join(directory, descriptor)))
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise ReplyError("cannot inspect foreground Antigravity files: {}".format(error))
+    elif sys.platform == "darwin":
+        lsof = "/usr/sbin/lsof"
+        try:
+            executable = os.lstat(lsof)
+        except OSError as error:
+            raise ReplyError("macOS lsof is unavailable: {}".format(error))
+        if (not stat.S_ISREG(executable.st_mode) or executable.st_uid != 0
+                or executable.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022)):
+            raise ReplyError("refusing an untrusted or set-ID lsof executable")
+        try:
+            proc = subprocess.Popen([lsof, "-n", "-p", str(pid), "-Fn"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
+        except OSError as error:
+            raise ReplyError("cannot inspect foreground Antigravity files: {}".format(error))
+        output = bytearray()
+        selector = selectors.DefaultSelector()
+        try:
+            if proc.stdout is None:
+                raise ReplyError("lsof did not provide an output stream")
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            eof = False
+            deadline = time.monotonic() + OPEN_FILES_TIMEOUT_SECONDS
+            while not eof:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise ReplyError("foreground Antigravity file inspection timed out")
+                chunk = os.read(proc.stdout.fileno(), 8192)
+                if not chunk:
+                    eof = True
+                    break
+                output.extend(chunk)
+                if len(output) > MAX_OPEN_FILES_OUTPUT:
+                    raise ReplyError("foreground Antigravity file list is oversized")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ReplyError("foreground Antigravity file inspection timed out")
+            try:
+                code = proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                raise ReplyError("foreground Antigravity file inspection timed out")
+        finally:
+            selector.close()
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.stdout is not None:
+                proc.stdout.close()
+        if code != 0:
+            raise ReplyError("cannot inspect foreground Antigravity files (lsof exit {})".format(code))
+        try:
+            names.extend(line[1:] for line in os.fsdecode(bytes(output)).splitlines() if line.startswith("n"))
+        except UnicodeError as error:
+            raise ReplyError("foreground Antigravity file paths are malformed: {}".format(error))
+    else:
+        raise ReplyError("open Antigravity transcript inspection is unsupported on this platform")
+
+    db_pattern = re.compile(r"^(.*?/antigravity(?:-[^/]+)?)/conversations/([0-9a-fA-F-]{36})\.db(?:-wal|-shm)?$")
+    brain_pattern = re.compile(r"^(.*?/antigravity(?:-[^/]+)?)/brain/([0-9a-fA-F-]{36})(?:/.*)?$")
+    db_roots = {}
+    brain_roots = {}
+    for name in names:
+        if name.endswith(" (deleted)") or not os.path.isabs(name):
+            continue
+        match = db_pattern.match(name)
+        if match:
+            try:
+                conv_id = str(uuid.UUID(match.group(2)))
+            except ValueError:
+                continue
+            db_roots[conv_id] = match.group(1)
+            continue
+        match = brain_pattern.match(name)
+        if match:
+            try:
+                conv_id = str(uuid.UUID(match.group(2)))
+            except ValueError:
+                continue
+            brain_roots[conv_id] = match.group(1)
+
+    def _resolve_transcript(app_root: str, conv_id: str) -> Optional[str]:
+        logs_dir = os.path.join(app_root, "brain", conv_id, ".system_generated", "logs")
+        for filename in ("transcript_full.jsonl", "transcript.jsonl"):
+            candidate = os.path.join(logs_dir, filename)
+            try:
+                resolved = os.path.realpath(candidate)
+                info = os.stat(resolved)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid():
+                return resolved
+        return None
+
+    db_matches = []
+    for conv_id, app_root in sorted(db_roots.items()):
+        transcript = _resolve_transcript(app_root, conv_id)
+        if transcript:
+            db_matches.append((conv_id, transcript))
+
+    brain_matches = []
+    for conv_id, app_root in sorted(brain_roots.items()):
+        transcript = _resolve_transcript(app_root, conv_id)
+        if transcript:
+            brain_matches.append((conv_id, transcript))
+
+    current = _process_info(pid)
+    if current.start_identity != start_identity or _agent_path(current.path) != "agy":
+        raise ReplyError("foreground Antigravity process changed during file inspection")
+    return {"db": db_matches, "brain": brain_matches}
+
+
 def _is_ancestor(ancestor_pid: int, ancestor_start: str, hook_pid: int, agent: str) -> bool:
     """Require the foreground agent to be the nearest matching native ancestor."""
     if ancestor_pid <= 0 or hook_pid <= 0 or ancestor_pid == hook_pid:
@@ -339,6 +615,8 @@ def _recognized_agent(process: Dict[str, Any]) -> Optional[str]:
         return "codex"
     if base in ("claude", "cux") or re.search(r"/claude/versions/[0-9.]+$", path):
         return "claude"
+    if base == "agy" or foreground.get("argv0") == "agy":
+        return "agy"
     return None
 
 
@@ -364,7 +642,7 @@ def _positive_pid(value: str) -> int:
 def resolve_scope(agent: str, environ: Optional[Dict[str, str]] = None,
                   hook_pid: Optional[int] = None):
     """Resolve the foreground owner and any CUX-managed native Claude child."""
-    if agent not in ("codex", "claude"):
+    if agent not in ("codex", "claude", "agy"):
         raise ReplyError("unsupported native agent")
     env = os.environ if environ is None else environ
     if not env.get("REX_BLOCK"):
@@ -405,7 +683,8 @@ def resolve_scope(agent: str, environ: Optional[Dict[str, str]] = None,
     if not explicit and _agent_path(info.path) != agent:
         return None
     if not _is_ancestor(pid, info.start_identity, caller, agent):
-        return None
+        if not (agent == "codex" and _is_codex_daemon_ancestor(caller)):
+            return None
     return NativeScope(session, block, pid)
 
 
@@ -444,4 +723,6 @@ def _agent_path(path: str) -> Optional[str]:
         return "codex"
     if path.rsplit("/", 1)[-1] == "claude" or re.search(r"/claude/versions/[0-9.]+$", path):
         return "claude"
+    if path.rsplit("/", 1)[-1] == "agy":
+        return "agy"
     return None
