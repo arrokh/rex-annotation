@@ -164,7 +164,7 @@ local function open_annotation(ctx)
       placement = call("session.new_window", { session_id = ctx.session_id, window_label = "Annotations",
         layout = layout, focus = true })
     else
-      local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target)
+      local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target, plugin_opts.bounds)
       placement = call("session.new_layer", { session_id = ctx.session_id, window_id = target.window_id,
         bounds = bounds, focus = true, layout = layout })
     end

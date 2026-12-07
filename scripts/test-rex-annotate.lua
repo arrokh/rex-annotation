@@ -788,7 +788,7 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   action.run({ session_id = "session:test", block_id = "block:source", client_id = "client:local" }, {})
   eq("window:source", created.window_id)
   eq("session:test", created.session_id)
-  bounds_eq({ 0.25, 0.05, 0.5, 0.9 }, created.bounds)
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, created.bounds)
   local options = created.layout.block.options
   eq("none", options.shell)
   eq(false, options.login)
@@ -1020,13 +1020,15 @@ test("overlay is centered at half the Rex window width regardless of the source"
     } } },
   } }
   local bounds = core.overlay_bounds({ windows = { { window_id = "unrelated" }, window } }, target)
-  for i, expected in ipairs({ 0.25, 0.1625, 0.5, 0.675 }) do assert(math.abs(bounds[i] - expected) < 1e-10) end
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, bounds)
   window.layers = { { kind = "floating", bounds = { 0.2, 0.1, 0.45, 0.6 },
     layout = { block_id = "target", rect = { 0.2, 0.1, 0.45, 0.6 } } } }
   bounds = core.overlay_bounds({ windows = { window } }, target)
-  for i, expected in ipairs({ 0.25, 0.23, 0.5, 0.54 }) do assert(math.abs(bounds[i] - expected) < 1e-10) end
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, bounds)
+  bounds_eq({ 0.2, 0.1, 0.6, 0.8 }, core.overlay_bounds({ windows = { window } }, target, { width = 0.6, height = 0.8 }))
+  bounds_eq({ 0.1, 0.1, 0.8, 0.8 }, core.overlay_bounds({ windows = { window } }, target, { 0.1, 0.1, 0.8, 0.8 }))
   window.zoomed_block_id = "target"
-  bounds_eq({ 0.25, 0.05, 0.5, 0.9 }, core.overlay_bounds({ windows = { window } }, target))
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, core.overlay_bounds({ windows = { window } }, target))
   eq(false, pcall(core.overlay_bounds, { windows = {} }, target))
 end)
 

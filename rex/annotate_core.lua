@@ -160,13 +160,17 @@ local function source_pane(view, target)
   end
 end
 
-function M.overlay_bounds(view, target)
+function M.overlay_bounds(view, target, bounds_opt)
   local _, rect = source_pane(view, target)
   assert(rect and #rect == 4, "Source pane geometry is unavailable; focus the target and retry")
   for _, value in ipairs(rect) do assert(type(value) == "number", "Invalid source pane geometry") end
   assert(rect[3] > 0 and rect[4] > 0, "Source pane has no visible area")
-  -- Use the Rex window width, not the source split’s width.
-  local width, height = 0.5, rect[4] * 0.9
+  if type(bounds_opt) == "table" and #bounds_opt == 4 then
+    return bounds_opt
+  end
+  -- Use the Rex window dimensions (not the source split's) for a comfortable reading column and height.
+  local width = type(bounds_opt) == "table" and type(bounds_opt.width) == "number" and bounds_opt.width or 0.5
+  local height = type(bounds_opt) == "table" and type(bounds_opt.height) == "number" and bounds_opt.height or 0.7
   return { (1 - width) / 2, (1 - height) / 2, width, height }
 end
 
