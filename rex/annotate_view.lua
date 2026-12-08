@@ -578,7 +578,18 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   vim.keymap.set("n", "\\N", "N", { buffer = source, silent = true })
   mapping(source, "n", "<C-e>", guarded(edit_at_cursor))
   mapping(source, "n", "x", guarded(remove_on_line))
+  local function copy_selection()
+    local mode = vim.fn.mode()
+    assert(mode == "v" or mode == "V" or mode == "\22", "Use v or V to select text first")
+    assert(services.copy, "Clipboard copy is unavailable on this client")
+    local selected = vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode, exclusive = false })
+    local value = table.concat(selected, "\n")
+    vim.cmd.normal({ args = { vim.api.nvim_replace_termcodes("<Esc>", true, false, true) }, bang = true })
+    services.copy(value)
+    notify("Copied selection")
+  end
   mapping(source, "x", "<CR>", guarded(comment_selection))
+  mapping(source, "x", "y", guarded(copy_selection))
   mapping(source, "n", "<CR>", guarded(comment_current_line))
   mapping(source, "n", "c", guarded(function()
     comment(nil, "", function(value) draft:add_general(value) end)
@@ -1083,13 +1094,14 @@ function M.start(target)
       insert_requires_confirmation = pi_response == nil,
       copy = function(payload)
         assert(target.clipboard ~= false, "Clipboard copy is unavailable from Rex on iPhone or iPad")
+        local ok, osc52 = pcall(require, "vim.ui.clipboard.osc52")
+        if ok and type(osc52) == "table" and type(osc52.copy) == "function" then
+          osc52.copy("+")(vim.split(payload, "\n", { plain = true }))
+          return
+        end
         if vim.fn.executable("/usr/bin/pbcopy") == 1 then
           local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
           assert(result.code == 0, "Clipboard failed; draft kept")
-          return
-        end
-        if vim.ui and vim.ui.clipboard and vim.ui.clipboard.osc52 then
-          vim.ui.clipboard.osc52.copy("+")(vim.split(payload, "\n", { plain = true }))
           return
         end
         error("Clipboard copy is unavailable on this host")

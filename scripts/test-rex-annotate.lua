@@ -1297,4 +1297,22 @@ test("general comments, file:// quote cleanup, prompt-aware summarizer, and pick
   vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
 end)
 
+test("Visual y copies selected text to clipboard without creating an annotation", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local copied
+  local session = view.open("first line\nsecond line\nthird line", { block_id = "b" }, {
+    copy = function(value) copied = value end,
+  })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.fn.feedkeys("v4ly", "xt")
+  eq("first", copied)
+  eq(0, #session.draft.notes)
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  vim.fn.feedkeys("Vjy", "xt")
+  eq("second line\nthird line", copied)
+  eq(0, #session.draft.notes)
+  session:close(true)
+end)
+
 print("PASS " .. passed .. " Rex annotation tests")
