@@ -793,6 +793,10 @@ function M.start(target)
     if not ok then notify("Could not restore source focus: " .. tostring(err)) end
   end })
   local ok, err = pcall(function()
+    if target.mode == "bookmarks" then
+      dofile(directory .. "bookmarks_view.lua").start(target)
+      return
+    end
     local original = core.identity(api("com.superlogical.terminal.process", {
       session_id = target.session_id, block_id = target.block_id, args = vim.empty_dict(),
     }))
@@ -852,7 +856,8 @@ function M.start(target)
     end
   end)
   if not ok then
-    local error_lines = { "Rex Annotate could not open:" }
+    local heading = target.mode == "bookmarks" and "Rex Bookmarks" or "Rex Annotate"
+    local error_lines = { heading .. " could not open:" }
     vim.list_extend(error_lines, vim.split(tostring(err), "\n", { plain = true }))
     vim.list_extend(error_lines, { "", "Press q to close. No input was sent." })
     local buf = scratch(error_lines)

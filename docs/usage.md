@@ -2,8 +2,9 @@
 
 [Project README](../README.md) · [Documentation](README.md) · [Setup](setup.md)
 
-[Workflow](#annotate-a-reply) · [Keys](#key-reference) ·
-[Insert or Send](#insert-versus-send) · [Privacy](#privacy-and-limits)
+[Workflow](#annotate-a-reply) · [Bookmarks](#shared-bookmarks) ·
+[Keys](#key-reference) · [Insert or Send](#insert-versus-send) ·
+[Privacy](#privacy-and-limits)
 
 ## Annotate a reply
 
@@ -68,10 +69,38 @@ without losing your place. Press `x`, then `x` to remove the selected note;
 `q` or Esc cancels the confirmation. Outside confirmation, `q` or Esc returns
 to the screen you opened the note list from.
 
+## Shared bookmarks
+
+From any supported coding-agent pane on the same Rex host, press **Ctrl+S,
+then `p`**.
+The panel is shared by Pi, Codex CLI, Claude Code/CUX, and other supported agents;
+it does not read the active agent's transcript. Move with `j`/`k`, search with
+`/`, press **Enter** to view, `a` to create, `e` to edit, and `x` then `x` to
+confirm removal. Press `q`/Esc to close or go back. Search matches the visible
+title and body preview. In a bookmark, `y` copies its text on Mac; clipboard copy
+is unavailable from iPhone/iPad.
+
+Create and edit use a title prompt followed by a text editor. **Enter** saves;
+**Shift+Enter** adds a newline. `q` cancels and asks before discarding edits.
+Changes are saved immediately and shared the next time another agent opens the
+panel. If another panel changed a bookmark while it was being edited or removed,
+the stale operation is refused; reopen the panel and retry against the current
+version.
+
+Bookmarks are stored on the Rex host at
+`$XDG_DATA_HOME/rex-annotation/bookmarks.json` (default:
+`~/.local/share/rex-annotation/bookmarks.json`). The store is private to the
+local user and is not synced between hosts.
+
 ## Key reference
 
 | Where | Key | Action |
 | --- | --- | --- |
+| Rex bookmark panel | `Ctrl+S`, then `p` | Open shared bookmarks from a supported agent pane |
+| Bookmark list | `j` / `k`, `/`, Enter | Move, search, and view a bookmark |
+| Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal |
+| Bookmark detail | `y`, `e`, `q` / Esc | Copy text, edit, or return to list (`y` is Mac only) |
+| Bookmark editor | Enter / Shift+Enter, `q` | Save / add a newline; cancel with a discard check |
 | Reply picker | `j` / `k`, `/`, Enter | Move, search, and open a reply |
 | Reply picker | `p` | Preview the combined draft; `q` / Esc returns to the picker |
 | Reply picker | `Ctrl+Enter` | Send the combined draft immediately if there are annotations |
@@ -161,6 +190,11 @@ See [required tools](setup.md#required-tools) for installation details.
 - The **Last opened** marker persists locally under
   `$XDG_STATE_HOME/rex-annotation/last-opened` (default: `~/.local/state`).
   It stores only hashed conversation and reply identifiers, not text or notes.
+- Shared bookmark text persists locally under
+  `$XDG_DATA_HOME/rex-annotation/bookmarks.json` (default:
+  `~/.local/share/rex-annotation/bookmarks.json`), in a `0700` directory and
+  `0600` file. The store is capped at 16 MiB. It is not sent to an agent unless
+  you copy it yourself.
 - Delivery rechecks the saved Rex pane, process, and conversation. It never
   targets whichever pane happens to have focus; unknown or changed targets fail.
 - Force-closing a pane can discard its temporary notes without a warning.
