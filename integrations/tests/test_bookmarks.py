@@ -84,6 +84,29 @@ class BookmarkStoreTests(unittest.TestCase):
         self.assertEqual(8, len(listed))
         self.assertEqual({"Item {}".format(index) for index in range(8)}, {item["title"] for item in listed})
 
+    def test_malformed_bookmark_timestamps_are_rejected_without_replacing_data(self):
+        directory = self.data_home / "rex-annotation"
+        directory.mkdir(parents=True)
+        store = directory / "bookmarks.json"
+        original = json.dumps({
+            "version": 1,
+            "bookmarks": [{
+                "id": "55555555-5555-4555-8555-555555555555",
+                "title": "Valid title", "body": "Valid body",
+                "created_at": "2026-01-01T00:00:00.000Z",
+                "updated_at": "yesterday",
+                "revision": 1,
+            }],
+        })
+        store.write_text(original, encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(STORE)],
+            input=json.dumps({"op": "list"}), text=True, capture_output=True, env=self.environment,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("timestamp", result.stderr)
+        self.assertEqual(original, store.read_text(encoding="utf-8"))
+
     def test_corrupt_bookmark_file_is_not_replaced_by_a_write(self):
         directory = self.data_home / "rex-annotation"
         directory.mkdir(parents=True)

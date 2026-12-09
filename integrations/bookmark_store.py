@@ -86,6 +86,19 @@ def _text(value, name, multiline):
     return value.strip() if name == "title" else value.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _timestamp(value, description):
+    if not isinstance(value, str):
+        raise BookmarkError("bookmark " + description + " timestamp is invalid")
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        raise BookmarkError("bookmark " + description + " timestamp is invalid")
+    canonical = parsed.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    if canonical != value:
+        raise BookmarkError("bookmark " + description + " timestamp is invalid")
+    return value
+
+
 def _stored_bookmark(value):
     if not isinstance(value, dict):
         raise BookmarkError("bookmark data must contain records")
@@ -100,15 +113,13 @@ def _stored_bookmark(value):
         raise BookmarkError("bookmark ID is invalid")
     title = _text(value["title"], "title", False)
     body = _text(value["body"], "body", True)
-    if not isinstance(value["created_at"], str) or not value["created_at"]:
-        raise BookmarkError("bookmark creation time is invalid")
-    if not isinstance(value["updated_at"], str) or not value["updated_at"]:
-        raise BookmarkError("bookmark update time is invalid")
+    created_at = _timestamp(value["created_at"], "creation")
+    updated_at = _timestamp(value["updated_at"], "update")
     if type(value["revision"]) is not int or value["revision"] < 1:
         raise BookmarkError("bookmark revision is invalid")
     return {
         "id": identifier, "title": title, "body": body,
-        "created_at": value["created_at"], "updated_at": value["updated_at"],
+        "created_at": created_at, "updated_at": updated_at,
         "revision": value["revision"],
     }
 
@@ -220,14 +231,18 @@ def create_bookmark(title, body):
         return {"bookmark": bookmark, "bookmarks": _ordered(bookmarks)}
 
 
+def _bookmark_id(value):
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise BookmarkError("bookmark ID is invalid")
+
+
 def update_bookmark(identifier, title, body, expected_revision):
     title, body = _validate_title_body(title, body)
     if type(expected_revision) is not int or expected_revision < 1:
         raise BookmarkError("bookmark version is required for an update")
-    try:
-        identifier = str(uuid.UUID(identifier))
-    except (ValueError, TypeError, AttributeError):
-        raise BookmarkError("bookmark ID is invalid")
+    identifier = _bookmark_id(identifier)
     with _locked_store() as path:
         bookmarks = _load(path)["bookmarks"]
         for bookmark in bookmarks:
@@ -245,10 +260,7 @@ def update_bookmark(identifier, title, body, expected_revision):
 def delete_bookmark(identifier, expected_revision):
     if type(expected_revision) is not int or expected_revision < 1:
         raise BookmarkError("bookmark version is required for a deletion")
-    try:
-        identifier = str(uuid.UUID(identifier))
-    except (ValueError, TypeError, AttributeError):
-        raise BookmarkError("bookmark ID is invalid")
+    identifier = _bookmark_id(identifier)
     with _locked_store() as path:
         bookmarks = _load(path)["bookmarks"]
         remaining = []

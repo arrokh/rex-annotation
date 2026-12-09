@@ -136,19 +136,6 @@ function M.open(target, store, services)
 
   local function view(bookmark)
     local detail = scratch(vim.split(bookmark.body, "\n", { plain = true }))
-    vim.api.nvim_win_set_buf(win, detail)
-    vim.wo[win].wrap = true
-    vim.wo[win].number = true
-    vim.wo[win].cursorline = true
-    vim.wo[win].winbar = (bookmark.title:gsub("%%", "%%%%")) .. " %<· bookmark"
-    vim.wo[win].statusline = " Rex Bookmarks · y copy · e edit · q/Esc back "
-    local function close_detail()
-      if vim.api.nvim_buf_is_valid(detail) then vim.api.nvim_buf_delete(detail, { force = true }) end
-    end
-    local function back()
-      close_detail()
-      restore_list(bookmark.id)
-    end
     local function show_detail()
       if not vim.api.nvim_win_is_valid(win) or not vim.api.nvim_buf_is_valid(detail) then return end
       vim.api.nvim_win_set_buf(win, detail)
@@ -158,6 +145,14 @@ function M.open(target, store, services)
       vim.wo[win].winbar = bookmark.title:gsub("%%", "%%%%") .. " %<· bookmark"
       vim.wo[win].statusline = " Rex Bookmarks · y copy · e edit · q/Esc back "
     end
+    local function close_detail()
+      if vim.api.nvim_buf_is_valid(detail) then vim.api.nvim_buf_delete(detail, { force = true }) end
+    end
+    local function back()
+      close_detail()
+      restore_list(bookmark.id)
+    end
+    show_detail()
     mapping(detail, "n", "q", back)
     mapping(detail, "n", "<Esc>", back)
     mapping(detail, "n", "e", guarded(function() edit(bookmark, show_detail, close_detail) end))
