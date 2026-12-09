@@ -735,8 +735,157 @@ test("x confirms removal of the newest note on the current logical line", functi
   session:close(true)
 end)
 
+test("bookmark panel lists shared text and opens it without an agent transcript", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local quits = 0
+  local store = {
+    list = function() return { { id = "11111111-1111-4111-8111-111111111111",
+      title = "Review checklist", body = "Check errors.\nKeep scope small.",
+      created_at = "2026-01-01T00:00:00.000Z", updated_at = "2026-01-01T00:00:00.000Z", revision = 1 } } end,
+    create = function() error("create was not requested") end,
+    update = function() error("update was not requested") end,
+    delete = function() error("delete was not requested") end,
+  }
+  local copied
+  local panel = view.open({ clipboard = true }, store, {
+    quit = function() quits = quits + 1 end, copy = function(value) copied = value end,
+  })
+  local rows = vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false)
+  assert(table.concat(rows, "\n"):find("Review checklist", 1, true))
+  assert(vim.wo[0].winbar:find("Bookmarks", 1, true))
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
+  assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("Keep scope small.", 1, true))
+  vim.fn.feedkeys("y", "xt")
+  eq("Check errors.\nKeep scope small.", copied)
+  vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
+  eq(panel.buffer, vim.api.nvim_get_current_buf())
+  vim.fn.feedkeys("q", "xt")
+  eq(1, quits)
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("bookmark panel creates a reusable snippet and returns to the shared list", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records, prompts, quits = {}, {}, 0
+  local store = {
+    list = function() return vim.deepcopy(records) end,
+    create = function(title, body)
+      local bookmark = { id = "22222222-2222-4222-8222-222222222222", title = title, body = body }
+      records[#records + 1] = bookmark
+      return vim.deepcopy(records)
+    end,
+    update = function() error("update was not requested") end,
+    delete = function() error("delete was not requested") end,
+  }
+  local panel = view.open({ clipboard = false }, store, { quit = function() quits = quits + 1 end })
+  local original_input = vim.fn.input
+  vim.fn.input = function(prompt) prompts[#prompts + 1] = prompt; return "Review steps" end
+  vim.fn.feedkeys("a", "xt")
+  vim.cmd.stopinsert()
+  vim.fn.input = original_input
+  eq({ "Bookmark title: " }, prompts)
+  local editor = vim.api.nvim_get_current_buf()
+  assert(editor ~= panel.buffer)
+  vim.api.nvim_buf_set_lines(editor, 0, -1, false, { "Check errors.", "Preserve scope." })
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
+  eq({ { id = "22222222-2222-4222-8222-222222222222", title = "Review steps",
+    body = "Check errors.\nPreserve scope." } }, records)
+  eq(panel.buffer, vim.api.nvim_get_current_buf())
+  assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("Review steps", 1, true))
+  vim.fn.feedkeys("q", "xt")
+  eq(1, quits)
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("bookmark panel edits the selected title and multiline text", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records = { { id = "33333333-3333-4333-8333-333333333333", title = "Old title", body = "Old body",
+    updated_at = "2026-01-01T00:00:00.000Z", revision = 1 } }
+  local store = {
+    list = function() return vim.deepcopy(records) end,
+    create = function() error("create was not requested") end,
+    update = function(id, title, body, expected_revision)
+      eq(records[1].id, id)
+      eq(records[1].revision, expected_revision)
+      records[1].title, records[1].body = title, body
+      records[1].updated_at = "2026-01-02T00:00:00.000Z"
+      records[1].revision = records[1].revision + 1
+    end,
+    delete = function() error("delete was not requested") end,
+  }
+  local panel = view.open({ clipboard = false }, store, { quit = function() end })
+  local original_input = vim.fn.input
+  vim.fn.input = function(prompt, default)
+    eq("Bookmark title: ", prompt)
+    eq("Old title", default)
+    return "Updated title"
+  end
+  vim.fn.feedkeys("e", "xt")
+  vim.cmd.stopinsert()
+  vim.fn.input = original_input
+  local editor = vim.api.nvim_get_current_buf()
+  assert(editor ~= panel.buffer)
+  vim.api.nvim_buf_set_lines(editor, 0, -1, false, { "First line", "Second line" })
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
+  eq("Updated title", records[1].title)
+  eq("First line\nSecond line", records[1].body)
+  assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("Updated title", 1, true))
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("bookmark removal requires x confirmation and returns to the empty-state list", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records = { { id = "44444444-4444-4444-8444-444444444444", title = "Temporary", body = "Forget me",
+    updated_at = "2026-01-01T00:00:00.000Z", revision = 1 } }
+  local store = {
+    list = function() return vim.deepcopy(records) end,
+    create = function() error("create was not requested") end,
+    update = function() error("update was not requested") end,
+    delete = function(id, expected_revision)
+      eq(records[1].id, id)
+      eq(records[1].revision, expected_revision)
+      records = {}
+    end,
+  }
+  local panel = view.open({ clipboard = false }, store, { quit = function() end })
+  local original_getchar = vim.fn.getcharstr
+  vim.fn.getcharstr = function() return "q" end
+  vim.fn.feedkeys("x", "xt")
+  eq(1, #records)
+  vim.fn.getcharstr = function() return "x" end
+  vim.fn.feedkeys("x", "xt")
+  vim.fn.getcharstr = original_getchar
+  eq(0, #records)
+  assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("No bookmarks yet", 1, true))
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("bookmark startup loads the private list without querying the current agent", function()
+  local state = vim.fn.tempname()
+  local old_data_home, old_system = vim.env.XDG_DATA_HOME, vim.system
+  local previous = {}
+  for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do previous[item.id] = true end
+  vim.env.XDG_DATA_HOME = state
+  vim.system = function(command, options)
+    assert(command[1] ~= "rex", "bookmarks must not query an agent or Rex process API")
+    return old_system(command, options)
+  end
+  local ok, err = pcall(function()
+    dofile(root .. "annotate_view.lua").start({ mode = "bookmarks", session_id = "session:test",
+      block_id = "block:source", client_id = "client:local", clipboard = true })
+    assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("No bookmarks yet", 1, true))
+  end)
+  vim.system, vim.env.XDG_DATA_HOME = old_system, old_data_home
+  for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do
+    if not previous[item.id] then vim.api.nvim_del_autocmd(item.id) end
+  end
+  vim.api.nvim_buf_delete(vim.api.nvim_get_current_buf(), { force = true })
+  vim.fn.delete(state, "rf")
+  assert(ok, err)
+end)
+
 test("launcher uses explicit source window, local client and an isolated Neovim argv", function()
-  local action, created
+  local action, bookmarks_action, created
   local host = "host:local"
   local client = { info = { platform = "macos" }, principal = { transport = "unix" } }
   local encoded
@@ -745,6 +894,7 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   _G.rex = {
     action = function(definition)
       if definition.name == "annotate_open" then action = definition end
+      if definition.name == "bookmarks_open" then bookmarks_action = definition end
     end,
     bind = function(chord, name) bindings[chord] = name end,
     client = { queue = function(action, args) queued[#queued + 1] = { action, args } end },
@@ -773,9 +923,18 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   vim.env.XDG_CONFIG_HOME = vim.fn.getcwd()
   dofile(root .. "annotate.lua")
   eq("annotate_open", bindings["ctrl+s>o"])
+  eq("bookmarks_open", bindings["ctrl+s>p"])
+  assert(bookmarks_action)
   eq("annotate_open", bindings["cmd+shift+o"])
   eq("annotate_open", bindings["cmd+shift+[KeyO]"])
   eq(nil, bindings["ctrl+s>shift+o"])
+  bookmarks_action.run({ session_id = "session:test", block_id = "block:source", client_id = "client:local" }, {})
+  eq("Bookmarks: block:source", created.layout.block.label)
+  eq("window:source", created.window_id)
+  eq("bookmarks", encoded.mode)
+  assert(table.concat(created.layout.block.options.command, "\n"):find("annotate_view.lua", 1, true))
+  eq({}, queued)
+  created = nil
   eq(nil, bindings["ctrl+s>shift+a"])
   eq(nil, bindings["ctrl+s>a"])
   action.run({ session_id = "session:test", block_id = "block:source", client_id = "client:local" }, {})
@@ -803,9 +962,16 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   eq("client:ipad", encoded.client_id)
   eq("block:source", encoded.block_id)
   eq({ { "client.tab.goto", { index = 2 } } }, queued)
+  bookmarks_action.run(ios_context, {})
+  eq("Bookmarks", created.window_label)
+  eq(true, created.focus)
+  eq("Bookmarks: block:source", created.layout.block.label)
+  eq(false, encoded.clipboard)
+  eq("bookmarks", encoded.mode)
+  eq(2, #queued)
   active_ios = false
   action.run(ios_context, {})
-  eq(1, #queued)
+  eq(2, #queued)
   local function refused(message)
     created = nil
     local ok, err = pcall(action.run, ios_context, {})

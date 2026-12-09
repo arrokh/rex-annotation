@@ -48,16 +48,17 @@ local function executable(name)
   error(name .. " is unavailable; install it on PATH or with Homebrew", 0)
 end
 
-local function open_annotation(ctx)
+local function open_panel(ctx, panel)
   local target = local_target(ctx)
-  local key = ctx.session_id .. "/" .. ctx.block_id
-  if pending[key] then error("An annotation view is already opening", 0) end
+  if panel.mode then target.mode = panel.mode end
+  local key = ctx.session_id .. "/" .. ctx.block_id .. "/" .. panel.id
+  if pending[key] then error("A " .. panel.title:lower() .. " view is already opening", 0) end
   pending[key] = true
   local ok, result = pcall(function()
-    local label = "Annotation: " .. ctx.block_id
+    local label = panel.block_label .. ": " .. ctx.block_id
     local blocks = call("session.list_blocks", { session_id = ctx.session_id }).blocks or {}
     for _, block in ipairs(blocks) do
-      if block.label == label then error("This pane already has an annotation view; close it first", 0) end
+      if block.label == label then error("This pane already has a " .. panel.title:lower() .. " view; close it first", 0) end
     end
 
     local core_path = directory .. "annotate_core.lua"
@@ -67,7 +68,7 @@ local function open_annotation(ctx)
     local core = dofile(core_path)
     local target_json = rex.json.encode(target)
     local program = executable("nvim")
-    local view = directory .. "annotate_view.lua"
+    local view = directory .. panel.view
     local file = io.open(view, "r")
     if not file then error("Missing plugin helper " .. view .. "; reinstall rex-annotation", 0) end
     file:close()
@@ -80,7 +81,7 @@ local function open_annotation(ctx)
         exit = { on_completion = true, quick_exit_threshold_ms = 0 } } } }
     local placement
     if target.separate_tab then
-      placement = call("session.new_window", { session_id = ctx.session_id, window_label = "Annotations",
+      placement = call("session.new_window", { session_id = ctx.session_id, window_label = panel.window_label,
         layout = layout, focus = true })
     else
       local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target)
@@ -123,9 +124,21 @@ end
 rex.action{
   name = "annotate_open", title = "Annotate Agent Reply or Terminal Output", category = "Annotations", args = {},
   description = "Pick an agent reply or capture terminal output; annotate, copy, insert, or send",
-  run = function(ctx) return open_annotation(ctx) end,
+  run = function(ctx)
+    return open_panel(ctx, { id = "annotation", title = "Annotation", block_label = "Annotation",
+      window_label = "Annotations", view = "annotate_view.lua" })
+  end,
+}
+rex.action{
+  name = "bookmarks_open", title = "Bookmarks", category = "Bookmarks", args = {},
+  description = "Browse, create, edit, and remove bookmarks shared across coding agents",
+  run = function(ctx)
+    return open_panel(ctx, { id = "bookmarks", title = "Bookmarks", block_label = "Bookmarks",
+      window_label = "Bookmarks", view = "annotate_view.lua", mode = "bookmarks" })
+  end,
 }
 rex.bind("ctrl+s>o", "annotate_open")
+rex.bind("ctrl+s>p", "bookmarks_open")
 rex.bind("cmd+shift+o", "annotate_open")
 -- Match hardware events that identify the physical O key instead of layout text.
 rex.bind("cmd+shift+[KeyO]", "annotate_open")

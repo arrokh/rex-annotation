@@ -12,6 +12,7 @@ uses Neovim for annotation, and targets the agent pane you started from.
 | First installation | [Setup](setup.md#homebrew) | Requirements, Homebrew, and source setup |
 | Update an installation | [Upgrade](homebrew.md#install-or-upgrade) | Upgrade, rerun setup, and check status |
 | Annotate a reply | [Usage](usage.md#annotate-a-reply) | Pick a reply, select a quote, and save a note |
+| Use a shared snippet | [Bookmarks](usage.md#shared-bookmarks) | Create, edit, and reuse saved text across coding agents |
 | Find a shortcut | [Key reference](usage.md#key-reference) | Selection, notes, preview, copy, insert, and Send |
 | Understand an error | [Troubleshooting](setup.md#common-fixes) | Status meanings and safe next steps |
 | Check privacy or size limits | [Privacy and limits](usage.md#privacy-and-limits) | What is read, kept, and refused |
@@ -30,6 +31,7 @@ integration; it is not a fourth adapter.
 
 ## Work on the project
 
+- [Shared bookmarks design](bookmarks-design.md): data model, local storage, and CRUD interactions.
 - [Contributing](CONTRIBUTING.md): report bugs and submit changes.
 - [Security policy](SECURITY.md): report vulnerabilities without sharing details publicly.
 - [Code map and tests](development.md): where behavior lives and which checks to run.
