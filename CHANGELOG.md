@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.17
+
+- Move the shared bookmarks shortcut to `Ctrl+S`, then `b`.
+
 ## 0.2.16
 
 - Add shared local bookmarks across coding-agent panes. Open them with `Ctrl+S`, then `p`; create, search, copy, edit, or remove reusable text snippets.

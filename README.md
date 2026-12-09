@@ -9,7 +9,7 @@ into the original conversation’s draft. You can review the draft before sendin
 Rex Annotation is a keyboard-first plugin for [Rex](https://www.superlogical.com/rex)
 on **macOS**. It opens a Neovim annotation pane and supports **Pi, Codex CLI,
 and Claude Code (including CUX)**. Other terminal panes support copy-only annotation.
-A shared local bookmarks panel is also available with **Ctrl+S, then p**.
+A shared local bookmarks panel is also available with **Ctrl+S, then b**.
 
 [Quick start](#quick-start) · [Usage](docs/usage.md) · [Troubleshooting](docs/setup.md#common-fixes) · [All docs](docs/README.md)
 

@@ -72,7 +72,7 @@ to the screen you opened the note list from.
 ## Shared bookmarks
 
 From any supported coding-agent pane on the same Rex host, press **Ctrl+S,
-then `p`**.
+then `b`**.
 The panel is shared by Pi, Codex CLI, Claude Code/CUX, and other supported agents;
 it does not read the active agent's transcript. Move with `j`/`k`, search with
 `/`, press **Enter** to view, `a` to create, `e` to edit, and `x` then `x` to
@@ -96,7 +96,7 @@ local user and is not synced between hosts.
 
 | Where | Key | Action |
 | --- | --- | --- |
-| Rex bookmark panel | `Ctrl+S`, then `p` | Open shared bookmarks from a supported agent pane |
+| Rex bookmark panel | `Ctrl+S`, then `b` | Open shared bookmarks from a supported agent pane |
 | Bookmark list | `j` / `k`, `/`, Enter | Move, search, and view a bookmark |
 | Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal |
 | Bookmark detail | `y`, `e`, `q` / Esc | Copy text, edit, or return to list (`y` is Mac only) |
