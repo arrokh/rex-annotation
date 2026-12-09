@@ -69,6 +69,7 @@ local function local_target(ctx)
     auto_open_latest = plugin_opts.auto_open_latest,
     heading = plugin_opts.heading,
     strip_file_urls = plugin_opts.strip_file_urls,
+    render_markdown = plugin_opts.render_markdown == nil and true or plugin_opts.render_markdown,
     summary = plugin_opts.summary == nil and true or plugin_opts.summary,
   }
 end

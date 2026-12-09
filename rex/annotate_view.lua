@@ -110,9 +110,15 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   set_annotation_colors()
   local lines = vim.split(snapshot, "\n", { plain = true })
   local source = scratch(lines)
-  if on_back then markdown.apply(source, lines) end
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, source)
+  if on_back then
+    if target and target.render_markdown then
+      markdown.apply_rich(source, lines, target.render_markdown)
+    else
+      markdown.apply(source, lines)
+    end
+  end
   -- Keep help in an owned split: winbar truncates long detail titles and cannot reflow.
   vim.cmd("aboveleft 1new")
   local header_win = vim.api.nvim_get_current_win()
@@ -895,7 +901,11 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     vim.bo[preview_buf].modifiable = true
     vim.api.nvim_buf_set_lines(preview_buf, 0, -1, false, reply_lines)
     vim.bo[preview_buf].modifiable = false
-    markdown.apply(preview_buf, reply_lines)
+    if target and target.render_markdown then
+      markdown.apply_rich(preview_buf, reply_lines, target.render_markdown)
+    else
+      markdown.apply(preview_buf, reply_lines)
+    end
     vim.wo[preview_win].winbar = " Reply preview (" .. statusline_text(relative_time(reply.timestamp)) .. ") %<· Enter to annotate"
     pcall(vim.api.nvim_win_set_cursor, preview_win, { 1, 0 })
   end
@@ -1129,6 +1139,7 @@ function M.start(target)
     local response = pi_response or native_response
     if response then
       if target.summary == nil then target.summary = true end
+      if target.render_markdown == nil then target.render_markdown = true end
       local auto_open = target.auto_open_latest ~= false
       local picker = M.pick_replies(response.replies, target, services, original.agent, response.sessionId, nil,
         { show_preview = not auto_open })

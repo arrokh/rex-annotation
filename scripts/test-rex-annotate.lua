@@ -1315,4 +1315,26 @@ test("Visual y copies selected text to clipboard without creating an annotation"
   session:close(true)
 end)
 
+test("optional render-markdown.nvim activates when installed, keeps conceallevel=0, and falls back when disabled", function()
+  vim.cmd("only")
+  local md = dofile(root .. "annotate_markdown.lua")
+  local buf = vim.api.nvim_create_buf(false, true)
+  local lines = { "## Heading", "- item", "", "```lua", "local x = 1", "```" }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_win_set_buf(0, buf)
+  -- Disabled explicitly falls back to built-in highlighter.
+  eq(false, md.apply_rich(buf, lines, false))
+  local fallback_ns = vim.api.nvim_get_namespaces()["rex-annotate-markdown"]
+  assert(#vim.api.nvim_buf_get_extmarks(buf, fallback_ns, 0, -1, {}) > 0)
+  -- Enabled uses render-markdown.nvim when locally installed (or cleanly falls back on hosts without it).
+  local used = md.apply_rich(buf, lines, true)
+  vim.wait(30)
+  if used then
+    eq("markdown", vim.bo[buf].filetype)
+    eq(0, vim.wo[0].conceallevel)
+    assert(#vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, {}) > 0)
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
 print("PASS " .. passed .. " Rex annotation tests")

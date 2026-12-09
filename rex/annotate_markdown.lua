@@ -157,6 +157,100 @@ function M.apply(buf, lines)
   end
 end
 
+local rich_state = { checked = false, plugin = nil }
+
+local function load_render_markdown(opts)
+  if opts == false or (type(opts) == "table" and opts.enabled == false) then
+    return nil
+  end
+  if rich_state.checked then
+    return rich_state.plugin
+  end
+  rich_state.checked = true
+  local data = vim.fn.stdpath("data")
+  local candidates = {}
+  if type(opts) == "table" and type(opts.path) == "string" and opts.path ~= "" then
+    candidates[#candidates + 1] = opts.path
+  end
+  candidates[#candidates + 1] = data .. "/lazy/render-markdown.nvim"
+  candidates[#candidates + 1] = data .. "/site/pack/packer/start/render-markdown.nvim"
+  candidates[#candidates + 1] = data .. "/site/pack/deps/start/render-markdown.nvim"
+
+  local found_path
+  for _, candidate in ipairs(candidates) do
+    if vim.fn.isdirectory(candidate) == 1 then
+      found_path = candidate
+      break
+    end
+  end
+  if not found_path then
+    return nil
+  end
+
+  local site_path = data .. "/site"
+  if vim.fn.isdirectory(site_path) == 1 then
+    vim.opt.rtp:prepend(site_path)
+  end
+  local ts_runtime = data .. "/lazy/nvim-treesitter/runtime"
+  if vim.fn.isdirectory(ts_runtime) == 1 then
+    vim.opt.rtp:prepend(ts_runtime)
+  end
+  vim.opt.rtp:prepend(found_path)
+
+  local ts_ok = pcall(vim.treesitter.language.inspect, "markdown")
+  if not ts_ok then
+    return nil
+  end
+
+  local ok, rm = pcall(require, "render-markdown")
+  if not ok or type(rm) ~= "table" or type(rm.setup) ~= "function" then
+    return nil
+  end
+
+  local config = {
+    file_types = { "markdown" },
+    -- Keep conceallevel=0 so Neovim's soft-wrap width stays consistent on lines with long links.
+    win_options = {
+      conceallevel = { default = 0, rendered = 0 },
+      concealcursor = { default = "", rendered = "" },
+    },
+    link = { enabled = false },
+  }
+  if type(opts) == "table" then
+    for key, value in pairs(opts) do
+      if key ~= "path" and key ~= "enabled" then
+        config[key] = value
+      end
+    end
+  end
+
+  local setup_ok = pcall(rm.setup, config)
+  if not setup_ok then
+    return nil
+  end
+  rich_state.plugin = rm
+  return rm
+end
+
+function M.apply_rich(buf, lines, opts)
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  local rm = load_render_markdown(opts)
+  if not rm then
+    M.apply(buf, lines)
+    return false
+  end
+  vim.bo[buf].filetype = "markdown"
+  local ts_ok = pcall(vim.treesitter.start, buf, "markdown")
+  if not ts_ok then
+    M.apply(buf, lines)
+    return false
+  end
+  if type(rm.render) == "function" then
+    pcall(rm.render, { buf = buf, event = "BufWinEnter" })
+  end
+  return true
+end
+
 function M.headings(lines)
   local result = {}
   local fence

@@ -32,6 +32,7 @@ Add to `~/.config/rex/init.lua` inside `amber.setup({ plugins = { ... } })`:
     strip_file_urls = true,    -- simplify [label](file://...) links in quoted replies
     bounds = { width = 0.5, height = 0.7 }, -- centered overlay size as fractions of the Rex window (or { x, y, w, h })
     background = "#161922",    -- floating layer backdrop matching the bundled theme
+    render_markdown = true,    -- auto-use local render-markdown.nvim if installed (falls back to built-in highlighter; false to disable)
     summary = true,            -- async 1-line picker summaries via /usr/bin/fm (or { cmd = { ... } }, or false)
   },
 }
