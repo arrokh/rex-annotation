@@ -138,7 +138,7 @@ rex.action{
   end,
 }
 rex.bind("ctrl+s>o", "annotate_open")
-rex.bind("ctrl+s>p", "bookmarks_open")
+rex.bind("ctrl+s>b", "bookmarks_open")
 rex.bind("cmd+shift+o", "annotate_open")
 -- Match hardware events that identify the physical O key instead of layout text.
 rex.bind("cmd+shift+[KeyO]", "annotate_open")
