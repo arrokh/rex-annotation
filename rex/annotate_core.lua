@@ -227,18 +227,34 @@ function M.capture(call, target, limit)
   error("Snapshot pagination exceeded its limit")
 end
 
+local function clean_executable_name(value)
+  if type(value) ~= "string" or value == "" then return "" end
+  local base = value:match("([^/]+)$") or value
+  base = base:gsub("^%-", "")
+  base = base:gsub("%s*%(deleted%)$", "")
+  base = base:gsub("%.%d+%.old$", "")
+  return base
+end
+
 function M.identity(process)
   if process.last_exit and process.last_exit ~= vim.NIL then return nil end
   local p = process.foreground
   if type(p) ~= "table" or type(p.pid) ~= "number" then return nil end
   local path, script, argv0 = p.path or "", p.script or "", p.argv0 or ""
-  local base = path:match("([^/]+)$") or ""
+  local cleaned_path = path:gsub("%s*%(deleted%)$", "")
+  local base = clean_executable_name(cleaned_path)
+  local argv0_base = clean_executable_name(argv0)
+  local name_base = clean_executable_name(p.name)
+  local fallback_base = path == "" and (argv0_base ~= "" and argv0_base or name_base) or ""
   local agent
-  if base == "codex" then
+  if base == "codex" or fallback_base == "codex" then
     agent = "Codex"
-  elseif base == "claude" or base == "cux" or path:match("/claude/versions/[%d.]+$") then
+  elseif base == "claude" or base == "cux" or cleaned_path:match("/claude/versions/[%d.]+$")
+      or fallback_base == "claude" or fallback_base == "cux" then
     agent = "Claude Code"
-  elseif base == "agy" or base == "antigravity" or argv0 == "agy" then
+  elseif base == "agy" or base == "antigravity"
+      or argv0_base == "agy" or argv0_base == "antigravity"
+      or fallback_base == "agy" or fallback_base == "antigravity" then
     agent = "Antigravity"
   elseif base:match("^node") and (argv0 == "pi" or script:match("/pi%-coding%-agent/dist/.*cli%.js$")) then
     agent = "Pi"

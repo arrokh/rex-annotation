@@ -96,11 +96,18 @@ def _darwin_process_info(pid: int) -> ProcessInfo:
     path_query = library.proc_pidpath
     path_query.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
     path_query.restype = ctypes.c_int
-    if path_query(pid, path_buffer, len(path_buffer)) <= 0:
-        raise ReplyError("cannot identify the process executable")
+    if path_query(pid, path_buffer, len(path_buffer)) > 0:
+        path = os.fsdecode(path_buffer.value)
+    else:
+        # On macOS, proc_pidpath fails once a running binary is replaced/unlinked
+        # in place (for example after an agy self-update). Fall back to BSD name/comm.
+        fallback = info.name or info.comm
+        if not fallback:
+            raise ReplyError("cannot identify the process executable")
+        path = os.fsdecode(fallback)
     return ProcessInfo(pid, info.ppid, info.uid,
                        "darwin:{}:{}".format(info.start_sec, info.start_usec),
-                       os.fsdecode(path_buffer.value))
+                       path)
 
 
 def _process_info(pid: int) -> ProcessInfo:
@@ -623,16 +630,29 @@ def _recognized_agent(process: Dict[str, Any]) -> Optional[str]:
     foreground = process.get("foreground")
     if not isinstance(foreground, dict):
         return None
-    path = foreground.get("path")
-    if not isinstance(path, str):
-        return None
-    base = path.rsplit("/", 1)[-1]
-    if base == "codex":
-        return "codex"
-    if base in ("claude", "cux") or re.search(r"/claude/versions/[0-9.]+$", path):
+    raw_path = foreground.get("path")
+    path = raw_path if isinstance(raw_path, str) else ""
+    if _clean_executable_name(path) == "cux":
         return "claude"
-    if base in ("agy", "antigravity") or foreground.get("argv0") == "agy":
+    matched = _agent_path(path)
+    if matched:
+        return matched
+    argv0 = foreground.get("argv0")
+    argv0_base = _clean_executable_name(argv0.lstrip("-")) if isinstance(argv0, str) else ""
+    if argv0_base in ("agy", "antigravity"):
         return "agy"
+    if not path:
+        if argv0_base == "cux":
+            return "claude"
+        matched = _agent_path(argv0_base)
+        if matched:
+            return matched
+        name = foreground.get("name")
+        if isinstance(name, str):
+            name_base = _clean_executable_name(name)
+            if name_base == "cux":
+                return "claude"
+            return _agent_path(name_base)
     return None
 
 
@@ -734,11 +754,24 @@ def _cux_native_child(wrapper_pid: int, wrapper_start: str, caller: int):
     return None
 
 
+def _clean_executable_name(path: str) -> str:
+    if not isinstance(path, str) or not path:
+        return ""
+    base = path.rsplit("/", 1)[-1]
+    base = re.sub(r"\s*\(deleted\)$", "", base)
+    base = re.sub(r"\.\d+\.old$", "", base)
+    return base
+
+
 def _agent_path(path: str) -> Optional[str]:
-    if path.rsplit("/", 1)[-1] == "codex":
+    if not isinstance(path, str) or not path:
+        return None
+    cleaned = re.sub(r"\s*\(deleted\)$", "", path)
+    base = _clean_executable_name(cleaned)
+    if base == "codex":
         return "codex"
-    if path.rsplit("/", 1)[-1] == "claude" or re.search(r"/claude/versions/[0-9.]+$", path):
+    if base == "claude" or re.search(r"/claude/versions/[0-9.]+$", cleaned):
         return "claude"
-    if path.rsplit("/", 1)[-1] in ("agy", "antigravity"):
+    if base in ("agy", "antigravity"):
         return "agy"
     return None
