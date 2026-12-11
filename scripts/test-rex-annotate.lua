@@ -846,7 +846,7 @@ test("bookmark title prompt rejects titles the store would refuse on save", func
     delete = function() error("delete was not requested") end,
   }
   local panel = view.open({ clipboard = false }, store, { quit = function() end })
-  local answers = { "   ", "", "bad\ttitle", "  Padded title  " }
+  local answers = { "   ", "\194\160", "", "bad\ttitle", "\194\160Padded title\194\160" }
   local original_input, original_notify = vim.fn.input, vim.notify
   vim.fn.input = function(prompt, default)
     eq("Bookmark title: ", prompt)
@@ -860,8 +860,8 @@ test("bookmark title prompt rejects titles the store would refuse on save", func
   vim.fn.feedkeys("a", "xt")
   vim.cmd.stopinsert()
   vim.fn.input, vim.notify = original_input, original_notify
-  eq({ "", "   ", "", "bad\ttitle" }, defaults)
-  eq({ "title must not be blank", "title must be one line" }, notices)
+  eq({ "", "   ", "\194\160", "", "bad\ttitle" }, defaults)
+  eq({ "title must not be blank", "title must not be blank", "title must be one line" }, notices)
   local editor = vim.api.nvim_get_current_buf()
   assert(editor ~= panel.buffer)
   vim.api.nvim_buf_set_lines(editor, 0, -1, false, { "Reusable body" })
