@@ -64,7 +64,7 @@ def plan_rex(home):
     legacy = config / "rex_annotation.lua"
     consumer = config / "annotate.lua"
     content = ("-- Installed by rex-annotation; only the repository path lives here.\n"
-               "return dofile(" + lua_string(str(ROOT / "rex/annotate.lua")) + ")\n")
+               "return dofile(" + lua_string(str(ROOT / "rex/annotate.lua")) + ").setup()\n")
 
     if canonical.is_symlink():
         try:
@@ -370,11 +370,15 @@ def main(argv=None):
     parser.add_argument("--reload-rex", action="store_true", help="check and reload Rex config after setup; never reload an agent")
     args = parser.parse_args(argv)
     home = Path.home()
+    hook_agents = ("codex", "claude", "agy")
+    all_agents = hook_agents if args.hooks_only else ("pi", "codex", "claude", "agy")
     selected = {name for name in ("pi", "codex", "claude", "agy") if getattr(args, name)}
+    if args.hooks_only:
+        selected.discard("pi")
     if args.all:
-        selected.update(("pi", "codex", "claude", "agy"))
+        selected.update(all_agents)
     if args.detect or not (selected or args.all or args.rex):
-        detected = {name for name in ("pi", "codex", "claude", "agy") if shutil.which(name)}
+        detected = {name for name in all_agents if shutil.which(name)}
         if shutil.which("cux"):
             detected.add("claude")
         selected.update(detected)
@@ -395,7 +399,7 @@ def main(argv=None):
         if not args.hooks_only:
             plan += plan_cli(home)
         # Validate and prepare the local changes before invoking a selected agent CLI.
-        if "pi" in selected:
+        if "pi" in selected and not args.hooks_only:
             _install_pi()
         _apply(plan)
         if "codex" in selected:

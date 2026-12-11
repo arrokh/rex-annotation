@@ -502,23 +502,13 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
                 return resolved
         return None
 
-    presence_matches = []
-    for conv_id, app_root in sorted(presence_roots.items()):
-        transcript = _resolve_transcript(app_root, conv_id)
-        if transcript:
-            presence_matches.append((conv_id, transcript))
+    def _collect_tier(roots: Dict[str, str]) -> List[tuple]:
+        return [(conv_id, _resolve_transcript(app_root, conv_id))
+                for conv_id, app_root in sorted(roots.items())]
 
-    db_matches = []
-    for conv_id, app_root in sorted(db_roots.items()):
-        transcript = _resolve_transcript(app_root, conv_id)
-        if transcript:
-            db_matches.append((conv_id, transcript))
-
-    brain_matches = []
-    for conv_id, app_root in sorted(brain_roots.items()):
-        transcript = _resolve_transcript(app_root, conv_id)
-        if transcript:
-            brain_matches.append((conv_id, transcript))
+    presence_matches = _collect_tier(presence_roots) if presence_roots else []
+    db_matches = _collect_tier(db_roots) if (not presence_roots and db_roots) else []
+    brain_matches = _collect_tier(brain_roots) if (not presence_roots and not db_roots and brain_roots) else []
 
     current = _process_info(pid)
     if current.start_identity != start_identity or _agent_path(current.path) != "agy":

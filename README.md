@@ -10,6 +10,7 @@ Rex Annotation is a keyboard-first plugin for [Rex](https://www.superlogical.com
 on **macOS**. It opens a Neovim annotation pane with a self-contained theme and
 supports **Antigravity (`agy`), Pi, Codex CLI, and Claude Code (including CUX)**.
 Other terminal panes support copy-only annotation.
+A shared local bookmarks panel is also available with **Ctrl+S, then b**.
 
 [Quick start](#quick-start) · [Amber setup](#amber-plugin-manager) · [Usage](docs/usage.md) · [Troubleshooting](docs/setup.md#common-fixes) · [All docs](docs/README.md)
 
@@ -42,13 +43,26 @@ Then run `amber install` (which also wires detected agent hooks via `--hooks-onl
 
 ## Quick start
 
-1. Open Rex and start `agy`, `pi`, `codex`, `claude`, or `cux` in a pane.
+1. Install **Rex with its `rex` CLI**, **Homebrew**, and **one supported agent**.
+   See [requirements and supported versions](docs/setup.md#required-tools).
+2. Run these commands (or install via [Amber](#amber-plugin-manager) above).
+   Homebrew installs the plugin, Python, and Neovim; `rex-annotation install`
+   configures Rex and the supported agents it finds on PATH.
+
+   ```sh
+   brew tap arrokh/rex-annotation https://github.com/arrokh/rex-annotation &&
+   brew install arrokh/rex-annotation/rex-annotation &&
+   rex-annotation install &&
+   rex-annotation status
+   ```
+
+3. Open Rex and start `agy`, `pi`, `codex`, `claude`, or `cux` in a pane.
    Once it has a reply, press your trigger key (default **Ctrl+S, then o**, or your configured `opts.key`).
-2. The newest reply opens immediately. Press **`Esc`** to open the Reply Picker
+4. The newest reply opens immediately. Press **`Esc`** to open the Reply Picker
    with live Markdown preview (`Ctrl+D` / `Ctrl+U` scrolls preview; `Esc` again closes).
    On macOS, `/usr/bin/fm` asynchronously replaces generic first-line excerpts with cached one-line summaries.
-3. Navigate Markdown headings with **`]]`** / **`[[`** (or **`]h`** / **`[h`**; works in Visual mode too: `V]]`).
-4. Press `v` or `V` to select text, then **Enter** to comment — or press **`c`** for an unquoted general comment.
+5. Navigate Markdown headings with **`]]`** / **`[[`** (or **`]h`** / **`[h`**; works in Visual mode too: `V]]`).
+6. Press `v` or `V` to select text, then **Enter** to comment — or press **`c`** for an unquoted general comment.
    Press **Enter** again to save. Use `p` to preview, `y` to copy, **Shift+Enter** to insert without
    submitting, or **Ctrl+Enter** to send immediately.
 
@@ -60,6 +74,7 @@ Then run `amber install` (which also wires detected agent hooks via `--hooks-onl
 | --- | --- |
 | Check what setup changes or remove it | [Setup and troubleshooting](docs/setup.md) |
 | Set up a specific agent | [Agent guides](integrations/README.md#choose-an-agent) |
+| Reuse text across agent panes | [Shared bookmarks](docs/usage.md#shared-bookmarks) |
 | Understand what stays local and where feedback goes | [Privacy and limits](docs/usage.md#privacy-and-limits) |
 | Compare other review tools | [Related projects](docs/related-tools.md): [Herdr Annotate](https://github.com/plannotator/herdr-annotate), [Plannotator](https://github.com/backnotprop/plannotator), [Plannotator TUI](https://github.com/plannotator/plannotator-tui) |
 

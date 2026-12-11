@@ -2,9 +2,9 @@
 class RexAnnotation < Formula
   desc "Keyboard-first coding-agent reply annotations for Rex"
   homepage "https://github.com/arrokh/rex-annotation"
-  url "https://github.com/arrokh/rex-annotation/releases/download/v0.2.15/rex-annotation-0.2.15.tar.gz"
-  version "0.2.15"
-  sha256 "79a1e5d4ecec9ee95a0aa5fc813f9304b577da9a5212982238f601d833e1a824"
+  url "https://github.com/arrokh/rex-annotation/releases/download/v0.2.17/rex-annotation-0.2.17.tar.gz"
+  version "0.2.17"
+  sha256 "604fd771450fec5564f1f0576e1e86e5fa9ac2202e18ade0014429675bc78219"
   license "MIT"
 
   depends_on :macos

@@ -1,4 +1,5 @@
 -- Rex annotation entry point. Load this module from its installed repository.
+local load_mode = ...
 local pending = {}
 local synced_servers = {}
 local source_path = debug.getinfo(1, "S").source:gsub("^@", "")
@@ -114,16 +115,17 @@ rex --server "$1" cp -r "$tmp/rex-annotation" :.cache
   synced_servers[server_name] = true
 end
 
-local function open_annotation(ctx)
+local function open_panel(ctx, panel)
   local target = local_target(ctx)
-  local key = (ctx.server or "local") .. "/" .. ctx.session_id .. "/" .. ctx.block_id
-  if pending[key] then error("An annotation view is already opening", 0) end
+  if panel.mode then target.mode = panel.mode end
+  local key = (ctx.server or "local") .. "/" .. ctx.session_id .. "/" .. ctx.block_id .. "/" .. panel.id
+  if pending[key] then error("A " .. panel.title:lower() .. " view is already opening", 0) end
   pending[key] = true
   local ok, result = pcall(function()
-    local label = "Annotation: " .. ctx.block_id
+    local label = panel.block_label .. ": " .. ctx.block_id
     local blocks = call("session.list_blocks", { session_id = ctx.session_id }).blocks or {}
     for _, block in ipairs(blocks) do
-      if block.label == label then error("This pane already has an annotation view; close it first", 0) end
+      if block.label == label then error("This pane already has a " .. panel.title:lower() .. " view; close it first", 0) end
     end
 
     local core_path = directory .. "annotate_core.lua"
@@ -137,15 +139,18 @@ local function open_annotation(ctx)
       sync_remote_runtime(ctx.server)
       command = {
         "zsh", "-l", "-c",
-        'REX_ANNOTATE_TARGET="$1" exec nvim --noplugin -u NONE -i NONE -n '
-          .. '--cmd "set nomodeline noswapfile noundofile nobackup nowritebackup" '
-          .. '-c "lua dofile(vim.fn.expand(\'~/.cache/rex-annotation/rex/annotate_view.lua\')).start(vim.json.decode(vim.env.REX_ANNOTATE_TARGET))"',
+        string.format(
+          'REX_ANNOTATE_TARGET="$1" exec nvim --noplugin -u NONE -i NONE -n '
+            .. '--cmd "set nomodeline noswapfile noundofile nobackup nowritebackup" '
+            .. '-c "lua dofile(vim.fn.expand(\'~/.cache/rex-annotation/rex/%s\')).start(vim.json.decode(vim.env.REX_ANNOTATE_TARGET))"',
+          panel.view
+        ),
         "rex-annotate",
         target_json,
       }
     else
       local program = executable("nvim")
-      local view = directory .. "annotate_view.lua"
+      local view = directory .. panel.view
       local file = io.open(view, "r")
       if not file then error("Missing plugin helper " .. view .. "; reinstall rex-annotation", 0) end
       file:close()
@@ -162,7 +167,7 @@ local function open_annotation(ctx)
         exit = { on_completion = true, quick_exit_threshold_ms = 0 } } } }
     local placement
     if target.separate_tab then
-      placement = call("session.new_window", { session_id = ctx.session_id, window_label = "Annotations",
+      placement = call("session.new_window", { session_id = ctx.session_id, window_label = panel.window_label,
         layout = layout, focus = true })
     else
       local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target, plugin_opts.bounds)
@@ -203,33 +208,60 @@ local function open_annotation(ctx)
 end
 
 local M = {}
+local registered_default = false
+
+local function bind_keys(key_opt, action_name, defaults)
+  if key_opt == false then
+    return
+  end
+  if type(key_opt) == "string" then
+    if key_opt ~= "" then
+      rex.bind(key_opt, action_name)
+    end
+  elseif type(key_opt) == "table" then
+    for _, key in ipairs(key_opt) do
+      if type(key) == "string" and key ~= "" then
+        rex.bind(key, action_name)
+      end
+    end
+  else
+    for _, key in ipairs(defaults) do
+      rex.bind(key, action_name)
+    end
+  end
+end
 
 function M.setup(opts)
+  if opts == nil and registered_default then
+    return M
+  end
+  registered_default = (opts == nil)
   opts = opts or {}
   plugin_opts = opts
   rex.action{
     name = "annotate_open", title = "Annotate Agent Reply or Terminal Output", category = "Annotations", args = {},
     description = "Pick an agent reply or capture terminal output; annotate, copy, insert, or send",
-    run = function(ctx) return open_annotation(ctx) end,
+    run = function(ctx)
+      return open_panel(ctx, { id = "annotation", title = "Annotation", block_label = "Annotation",
+        window_label = "Annotations", view = "annotate_view.lua" })
+    end,
   }
-  if opts.key == false then
-    return M
-  end
-  if type(opts.key) == "string" then
-    rex.bind(opts.key, "annotate_open")
-  elseif type(opts.key) == "table" then
-    for _, key in ipairs(opts.key) do
-      if type(key) == "string" and key ~= "" then
-        rex.bind(key, "annotate_open")
-      end
-    end
-  else
-    rex.bind("ctrl+s>o", "annotate_open")
-    rex.bind("cmd+shift+o", "annotate_open")
-    -- Match hardware events that identify the physical O key instead of layout text.
-    rex.bind("cmd+shift+[KeyO]", "annotate_open")
-  end
+  rex.action{
+    name = "bookmarks_open", title = "Bookmarks", category = "Bookmarks", args = {},
+    description = "Browse, create, edit, and remove bookmarks shared across coding agents",
+    run = function(ctx)
+      return open_panel(ctx, { id = "bookmarks", title = "Bookmarks", block_label = "Bookmarks",
+        window_label = "Bookmarks", view = "annotate_view.lua", mode = "bookmarks" })
+    end,
+  }
+  -- Match hardware events that identify the physical O key instead of layout text.
+  bind_keys(opts.key, "annotate_open", { "ctrl+s>o", "cmd+shift+o", "cmd+shift+[KeyO]" })
+  bind_keys(opts.bookmarks_key, "bookmarks_open", { "ctrl+s>b" })
   return M
+end
+
+if load_mode ~= "module" then
+  M.setup()
 end
 
 return M

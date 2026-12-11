@@ -980,13 +980,11 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
         daemon_transcripts = native_scope._open_codex_daemon_rollouts(foreground_cwd)
         if not daemon_transcripts:
             raise ReplyError("no Codex rollout is open by the foreground PID; start a turn and retry")
-        if len(daemon_transcripts) > 1:
-            def _codex_mtime(p):
-                try:
-                    return os.stat(p).st_mtime_ns
-                except OSError:
-                    return -1
-            daemon_transcripts = [max(daemon_transcripts, key=_codex_mtime)]
+        if len(daemon_transcripts) != 1:
+            raise ReplyError(
+                "multiple Codex rollouts are open by the Codex daemon for this directory; "
+                "refusing to guess"
+            )
         transcripts = daemon_transcripts
         from_daemon = True
     if len(transcripts) != 1:
@@ -1005,7 +1003,7 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Codex session changed during transcript recovery")
     if from_daemon:
-        if str(transcript) not in native_scope._open_codex_daemon_rollouts(foreground_cwd):
+        if native_scope._open_codex_daemon_rollouts(foreground_cwd) != [str(transcript)]:
             raise ReplyError("foreground Codex daemon session changed during transcript recovery")
     elif native_scope._open_codex_rollouts(pid) != [str(transcript)]:
         raise ReplyError("foreground Codex session changed during transcript recovery")
@@ -1047,19 +1045,21 @@ def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Pa
     candidates = found.get("presence") or found.get("db") or found.get("brain")
     if not candidates:
         raise ReplyError("no Antigravity transcript is open by the foreground PID; start a turn and retry")
+    if len(candidates) != 1:
+        raise ReplyError("multiple Antigravity conversations are open by the foreground PID; refusing to guess")
 
-    def _mtime_ns(item):
-        try:
-            return os.stat(item[1]).st_mtime_ns
-        except OSError:
-            return -1
-
-    conversation_id, transcript_str = max(candidates, key=_mtime_ns)
+    conversation_id, transcript_str = candidates[0]
+    if not transcript_str:
+        raise ReplyError("no Antigravity transcript is open by the foreground PID; start a turn and retry")
     transcript = Path(transcript_str).resolve(strict=True)
     _parse_transcript("agy", str(transcript), conversation_id)
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Antigravity process changed during transcript recovery")
+    refreshed = native_scope._open_agy_conversations(pid)
+    refreshed_candidates = refreshed.get("presence") or refreshed.get("db") or refreshed.get("brain")
+    if refreshed_candidates != [(conversation_id, str(transcript))]:
+        raise ReplyError("foreground Antigravity conversation changed during transcript recovery")
     process = native_scope._run_rex_process(rex_session, rex_block)
     if native_scope._recognized_agent(process) != "agy" or native_scope._foreground_pid(process) != pid:
         raise ReplyError("Rex foreground Antigravity process changed during transcript recovery")

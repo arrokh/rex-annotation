@@ -1,0 +1,56 @@
+# Shared bookmarks design
+
+[Documentation](README.md)
+
+**Status:** Implemented
+
+## Goal
+
+Press **Ctrl+S, then `b`** in any supported coding-agent pane to open a shared
+bookmarks panel. Reuse the Neovim overlay and familiar list interactions from
+**Ctrl+S, then `o`**, but do not bind the bookmarks to the active agent or
+conversation. Pi, Codex CLI, Claude Code/CUX, and other supported agents on the
+same Rex host see the same list.
+
+## MVP interaction
+
+- Show bookmarks in a keyboard-first list; use `j`/`k` to move, `/` to search,
+  **Enter** to view, and `q`/Esc to return or close.
+- Press `a` to create, `e` to edit, and `x` then `x` to confirm deletion. Show
+  an `a` create hint in the empty state.
+- Keep the existing overlay placement, focus restoration, and Mac/iOS behavior.
+  The panel is usable without reading the current agent transcript.
+- Viewing a bookmark can offer `y` to copy its text. Do not insert or send it to
+  an agent from this panel; there is no safe, unambiguous target.
+
+## Bookmark and storage
+
+For the MVP, a bookmark is a reusable text snippet with a required title and
+body, plus a stable ID, created/updated timestamps, and a revision counter used
+to reject stale edits or deletions. This is a portable snapshot, not a live link
+to an agent reply. Sort by most recently updated.
+
+Keep one user-level store at
+`${XDG_DATA_HOME:-~/.local/share}/rex-annotation/bookmarks.json`, shared by all
+agent integrations on that Rex host. Use a dedicated store module for list,
+create, update, and delete; it owns validation, serialization, and persistence.
+Use a private directory/file (`0700`/`0600`), atomic replacement, and a write
+lock plus version checks so two open panels cannot silently overwrite or delete
+each other's changes. Invalid or unreadable data must fail visibly without
+replacing the original file. The store is capped at 16 MiB. Do not use agent auth, transcripts, or the transient
+`XDG_STATE_HOME` reply-binding store. No network sync is in scope.
+
+## Implementation seam and checks
+
+Bind the Rex bookmarks action to `ctrl+s>b` and back it with the shared
+store. Keep storage independent of agent-specific reply readers; let the view
+own navigation and editing while the store owns durable records. Verify create,
+read, update, and delete across a process restart; confirm one agent's changes
+appear when opened from another; cover empty, corrupt, and concurrent-write
+cases; and check that existing `ctrl+s>o` behavior remains unchanged.
+
+## Chosen MVP interpretation
+
+Bookmarks are titled reusable text snippets, not pins to agent replies. Pinning
+replies would need a saved reply snapshot and source metadata, plus a policy for
+conversations that are removed or no longer available.

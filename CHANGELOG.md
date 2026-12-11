@@ -2,6 +2,14 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.17
+
+- Move the shared bookmarks shortcut to `Ctrl+S`, then `b`.
+
+## 0.2.16
+
+- Add shared local bookmarks across coding-agent panes. Open them with `Ctrl+S`, then `p`; create, search, copy, edit, or remove reusable text snippets.
+
 ## 0.2.15
 
 - Start the Pi annotation bridge when Rex supplies `REX_BLOCK` but omits `REX_SESSION`. Resolve the exact pane before opening the bridge.
