@@ -22,6 +22,17 @@ local function notify(message)
   vim.notify(tostring(message), vim.log.levels.WARN, { title = "Rex Bookmarks" })
 end
 
+-- Mirror the title rules in integrations/bookmark_store.py _text() so an
+-- invalid title is caught at the prompt, not after the body is typed.
+local function valid_title(title)
+  if vim.trim(title) == "" then return nil, "title must not be blank" end
+  if title:find("[%z\1-\8\11\12\14-\31\127]") then
+    return nil, "title contains an unsupported control character"
+  end
+  if title:find("[\r\n\t]") then return nil, "title must be one line" end
+  return vim.trim(title)
+end
+
 local function guarded(fn)
   return function(...)
     local ok, err = pcall(fn, ...)
@@ -83,8 +94,17 @@ function M.open(target, store, services)
   end
 
   local function edit(bookmark, on_cancel, on_saved)
-    local title = vim.fn.input("Bookmark title: ", bookmark and bookmark.title or "")
-    if title == "" then return end
+    local default = bookmark and bookmark.title or ""
+    local title
+    while true do
+      local entered = vim.fn.input("Bookmark title: ", default)
+      if entered == "" then return end
+      local message
+      title, message = valid_title(entered)
+      if title then break end
+      notify(message)
+      default = entered
+    end
     local editor = scratch(bookmark and vim.split(bookmark.body, "\n", { plain = true }) or { "" })
     vim.bo[editor].modifiable = true
     vim.bo[editor].modified = false
