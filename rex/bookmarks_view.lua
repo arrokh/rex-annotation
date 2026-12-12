@@ -22,6 +22,61 @@ local function notify(message)
   vim.notify(tostring(message), vim.log.levels.WARN, { title = "Rex Bookmarks" })
 end
 
+-- Mirror the title rules in integrations/bookmark_store.py _text() so an
+-- invalid title is caught at the prompt, not after the body is typed.
+-- Python str.strip() also removes Unicode whitespace that vim.trim() keeps,
+-- such as U+00A0, so strip the same UTF-8 sequences here.
+local python_whitespace = {
+  "\t", "\n", "\v", "\f", "\r", "\28", "\29", "\30", "\31", " ",
+  "\194\133", "\194\160", "\225\154\128",
+  "\226\128\128", "\226\128\129", "\226\128\130", "\226\128\131",
+  "\226\128\132", "\226\128\133", "\226\128\134", "\226\128\135",
+  "\226\128\136", "\226\128\137", "\226\128\138", "\226\128\168",
+  "\226\128\169", "\226\128\175", "\226\129\159", "\227\128\128",
+}
+
+local function trim_title(title)
+  -- Keep indices into the original string; repeatedly shortening it would
+  -- copy the remaining title once per whitespace character.
+  local first, last = 1, #title
+  while first <= last do
+    local found = false
+    for _, whitespace in ipairs(python_whitespace) do
+      local next_last = first + #whitespace - 1
+      if next_last <= last and title:sub(first, next_last) == whitespace then
+        first = next_last + 1
+        found = true
+        break
+      end
+    end
+    if not found then break end
+  end
+  while first <= last do
+    local found = false
+    for _, whitespace in ipairs(python_whitespace) do
+      local previous_first = last - #whitespace + 1
+      if previous_first >= first and title:sub(previous_first, last) == whitespace then
+        last = previous_first - 1
+        found = true
+        break
+      end
+    end
+    if not found then break end
+  end
+  if first == 1 and last == #title then return title end
+  return title:sub(first, last)
+end
+
+local function valid_title(title)
+  local trimmed = trim_title(title)
+  if trimmed == "" then return nil, "title must not be blank" end
+  if title:find("[%z\1-\8\11\12\14-\31\127]") then
+    return nil, "title contains an unsupported control character"
+  end
+  if title:find("[\r\n\t]") then return nil, "title must be one line" end
+  return trimmed
+end
+
 local function guarded(fn)
   return function(...)
     local ok, err = pcall(fn, ...)
@@ -83,8 +138,17 @@ function M.open(target, store, services)
   end
 
   local function edit(bookmark, on_cancel, on_saved)
-    local title = vim.fn.input("Bookmark title: ", bookmark and bookmark.title or "")
-    if title == "" then return end
+    local default = bookmark and bookmark.title or ""
+    local title
+    while true do
+      local entered = vim.fn.input("Bookmark title: ", default)
+      if entered == "" then return end
+      local message
+      title, message = valid_title(entered)
+      if title then break end
+      notify(message)
+      default = entered
+    end
     local editor = scratch(bookmark and vim.split(bookmark.body, "\n", { plain = true }) or { "" })
     vim.bo[editor].modifiable = true
     vim.bo[editor].modified = false

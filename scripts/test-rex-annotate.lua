@@ -836,6 +836,48 @@ test("bookmark panel edits the selected title and multiline text", function()
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
 end)
 
+test("bookmark title prompt rejects titles the store would refuse on save", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records, defaults, notices = {}, {}, {}
+  local store = {
+    list = function() return vim.deepcopy(records) end,
+    create = function(title, body)
+      records[#records + 1] = { id = "55555555-5555-4555-8555-555555555555", title = title, body = body }
+      return vim.deepcopy(records)
+    end,
+    update = function() error("update was not requested") end,
+    delete = function() error("delete was not requested") end,
+  }
+  local panel = view.open({ clipboard = false }, store, { quit = function() end })
+  local answers = {
+    "   ", "\194\160", string.rep(" ", 50000), "", "bad\ttitle",
+    "\194\160Padded title\194\160",
+  }
+  local original_input, original_notify = vim.fn.input, vim.notify
+  vim.fn.input = function(prompt, default)
+    eq("Bookmark title: ", prompt)
+    defaults[#defaults + 1] = #default > 100 and #default or default
+    return table.remove(answers, 1)
+  end
+  vim.notify = function(message) notices[#notices + 1] = message end
+  vim.fn.feedkeys("a", "xt")
+  eq(panel.buffer, vim.api.nvim_get_current_buf()) -- Blank title re-prompts; empty answer cancels.
+  eq(0, #records)
+  vim.fn.feedkeys("a", "xt")
+  vim.cmd.stopinsert()
+  vim.fn.input, vim.notify = original_input, original_notify
+  eq({ "", "   ", "\194\160", 50000, "", "bad\ttitle" }, defaults)
+  eq({ "title must not be blank", "title must not be blank", "title must not be blank",
+    "title must be one line" }, notices)
+  local editor = vim.api.nvim_get_current_buf()
+  assert(editor ~= panel.buffer)
+  vim.api.nvim_buf_set_lines(editor, 0, -1, false, { "Reusable body" })
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
+  eq("Padded title", records[1].title)
+  eq("Reusable body", records[1].body)
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
 test("bookmark removal requires x confirmation and returns to the empty-state list", function()
   local view = dofile(root .. "bookmarks_view.lua")
   local records = { { id = "44444444-4444-4444-8444-444444444444", title = "Temporary", body = "Forget me",
