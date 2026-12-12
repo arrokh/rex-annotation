@@ -362,6 +362,35 @@ class SessionRepliesTests(unittest.TestCase):
         with self.assertRaisesRegex(replies.ReplyError, "multiple Codex rollouts"):
             replies.find_codex_transcript(CODEX_ID, str(home))
 
+    def test_agy_extracts_visible_planner_responses_and_optional_user_prompts(self):
+        agy_id = "33333333-3333-4333-8333-333333333333"
+        transcript = Path(self.temporary.name) / "transcript_full.jsonl"
+        rows = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-12-06T12:00:00Z",
+             "content": "<USER_REQUEST>\nFix the wrapping bug\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-12-06T12:00:05Z", "tool_calls": [{"name": "read_file"}]},
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": "2026-12-06T12:00:06Z", "content": "tool output"},
+            {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-12-06T12:00:10Z", "content": "First line\r\nSecond line"},
+        ]
+        transcript.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+        plain = replies._parse_transcript("agy", str(transcript), agy_id)
+        self.assertEqual(len(plain), 1)
+        self.assertEqual(plain[0]["id"], "step-3")
+        self.assertEqual(plain[0]["text"], "First line\nSecond line")
+        self.assertNotIn("prompt", plain[0])
+
+        with_prompts = replies._parse_transcript("agy", str(transcript), agy_id, include_prompts=True)
+        self.assertEqual(with_prompts[0]["prompt"], "Fix the wrapping bug")
+
+        codex_path = self.transcript_copy("codex_session.jsonl")
+        codex_with_prompts = replies._parse_transcript("codex", codex_path, CODEX_ID, include_prompts=True)
+        self.assertTrue(any("prompt" in item for item in codex_with_prompts))
+
     def test_cli_stale_binding_returns_actionable_error(self):
         path = self.transcript_copy("claude_session.jsonl")
         self.register("claude", path, CLAUDE_ID)

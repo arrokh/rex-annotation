@@ -7,13 +7,24 @@ local function text(value)
   return value
 end
 
-function M.draft(source)
+local function strip_local_file_links(value)
+  return (value:gsub("%[([^%[%]]+)%]%(file://[^%s()]+%)", "%1"))
+end
+
+function M.draft(source, heading, strip_file_urls)
   local draft = { source = source, notes = {}, next_id = 0, dirty = false }
   function draft:add(quote, comment, range)
     text(quote)
     text(comment)
     self.next_id = self.next_id + 1
     table.insert(self.notes, { id = self.next_id, quote = quote, comment = comment, range = range })
+    self.dirty = true
+    return self.next_id
+  end
+  function draft:add_general(comment)
+    text(comment)
+    self.next_id = self.next_id + 1
+    table.insert(self.notes, { id = self.next_id, quote = nil, comment = comment, range = nil, general = true })
     self.dirty = true
     return self.next_id
   end
@@ -32,32 +43,50 @@ function M.draft(source)
   end
   function draft:format(without_heading)
     if #self.notes == 0 then return "" end
-    local parts = without_heading and {} or { "# Terminal annotations" }
-    for _, note in ipairs(self.notes) do
-      -- Linewise selection includes the following separator. Omit just that
-      -- newline in the payload, not blank lines inside the quoted text.
-      local quote = note.range and note.range.mode == "V" and note.quote:gsub("\n$", "") or note.quote
-      local feedback = "Feedback: " .. note.comment
-      if note.comment:find("\n", 1, true) then
-        -- Preserve literal multiline feedback without letting its Markdown
-        -- consume the next annotation. Use a fence longer than any tilde run.
-        local length = 3
-        for run in note.comment:gmatch("~+") do length = math.max(length, #run + 1) end
-        local fence = string.rep("~", length)
-        feedback = "Feedback:\n\n" .. fence .. "\n" .. note.comment .. "\n" .. fence
+    local parts = {}
+    if not without_heading then
+      local title = heading == nil and "# Terminal annotations" or heading
+      if type(title) == "string" and title ~= "" then
+        parts[1] = title
       end
-      parts[#parts + 1] = "> " .. quote:gsub("\n", "\n> ") .. "\n\n" .. feedback
+    end
+    local generals = {}
+    for _, note in ipairs(self.notes) do
+      if note.general or not note.quote then
+        generals[#generals + 1] = note.comment
+      else
+        -- Linewise selection includes the following separator. Omit just that
+        -- newline in the payload, not blank lines inside the quoted text.
+        local quote = note.range and note.range.mode == "V" and note.quote:gsub("\n$", "") or note.quote
+        if strip_file_urls then
+          quote = strip_local_file_links(quote)
+        end
+        local feedback = "Feedback: " .. note.comment
+        if note.comment:find("\n", 1, true) then
+          -- Preserve literal multiline feedback without letting its Markdown
+          -- consume the next annotation. Use a fence longer than any tilde run.
+          local length = 3
+          for run in note.comment:gmatch("~+") do length = math.max(length, #run + 1) end
+          local fence = string.rep("~", length)
+          feedback = "Feedback:\n\n" .. fence .. "\n" .. note.comment .. "\n" .. fence
+        end
+        parts[#parts + 1] = "> " .. quote:gsub("\n", "\n> ") .. "\n\n" .. feedback
+      end
+    end
+    for _, comment in ipairs(generals) do
+      parts[#parts + 1] = comment
     end
     return table.concat(parts, "\n\n")
   end
   return draft
 end
 
-function M.reply_drafts(block_id, reply_count)
+function M.reply_drafts(block_id, reply_count, heading, strip_file_urls)
+  local strip = strip_file_urls ~= false
   local drafts = {}
   return {
     for_reply = function(index)
-      if not drafts[index] then drafts[index] = M.draft(block_id) end
+      if not drafts[index] then drafts[index] = M.draft(block_id, false, strip) end
       return drafts[index]
     end,
     count = function(index)
@@ -86,17 +115,27 @@ function M.reply_drafts(block_id, reply_count)
       for _, draft in pairs(drafts) do draft.dirty = false end
     end,
     format = function()
-      local parts, only = { "# Terminal annotations" }, nil
+      local sections, only = {}, nil
       for index = 1, reply_count do
         local draft = drafts[index]
         if draft and #draft.notes > 0 then
           only = draft
-          parts[#parts + 1] = "## Reply " .. index .. "\n\n" .. draft:format(true)
+          sections[#sections + 1] = "## Reply " .. index .. "\n\n" .. draft:format(true)
         end
       end
-      if #parts == 1 then return "" end
-      if #parts == 2 then return only:format() end
-      return table.concat(parts, "\n\n")
+      if #sections == 0 then return "" end
+      if #sections == 1 then
+        local body = only:format(true)
+        if type(heading) == "string" and heading ~= "" then
+          return heading .. "\n\n" .. body
+        end
+        return body
+      end
+      local multi_heading = heading == nil and "Feedback on your previous replies:" or heading
+      if type(multi_heading) == "string" and multi_heading ~= "" then
+        return multi_heading .. "\n\n" .. table.concat(sections, "\n\n")
+      end
+      return table.concat(sections, "\n\n")
     end,
   }
 end
@@ -121,13 +160,17 @@ local function source_pane(view, target)
   end
 end
 
-function M.overlay_bounds(view, target)
+function M.overlay_bounds(view, target, bounds_opt)
   local _, rect = source_pane(view, target)
   assert(rect and #rect == 4, "Source pane geometry is unavailable; focus the target and retry")
   for _, value in ipairs(rect) do assert(type(value) == "number", "Invalid source pane geometry") end
   assert(rect[3] > 0 and rect[4] > 0, "Source pane has no visible area")
-  -- Use the Rex window width, not the source split’s width.
-  local width, height = 0.5, rect[4] * 0.9
+  if type(bounds_opt) == "table" and #bounds_opt == 4 then
+    return bounds_opt
+  end
+  -- Use the Rex window dimensions (not the source split's) for a comfortable reading column and height.
+  local width = type(bounds_opt) == "table" and type(bounds_opt.width) == "number" and bounds_opt.width or 0.5
+  local height = type(bounds_opt) == "table" and type(bounds_opt.height) == "number" and bounds_opt.height or 0.7
   return { (1 - width) / 2, (1 - height) / 2, width, height }
 end
 
@@ -184,17 +227,35 @@ function M.capture(call, target, limit)
   error("Snapshot pagination exceeded its limit")
 end
 
+local function clean_executable_name(value)
+  if type(value) ~= "string" or value == "" then return "" end
+  local base = value:match("([^/]+)$") or value
+  base = base:gsub("^%-", "")
+  base = base:gsub("%s*%(deleted%)$", "")
+  base = base:gsub("%.%d+%.old$", "")
+  return base
+end
+
 function M.identity(process)
   if process.last_exit and process.last_exit ~= vim.NIL then return nil end
   local p = process.foreground
   if type(p) ~= "table" or type(p.pid) ~= "number" then return nil end
   local path, script, argv0 = p.path or "", p.script or "", p.argv0 or ""
-  local base = path:match("([^/]+)$") or ""
+  local cleaned_path = path:gsub("%s*%(deleted%)$", "")
+  local base = clean_executable_name(cleaned_path)
+  local argv0_base = clean_executable_name(argv0)
+  local name_base = clean_executable_name(p.name)
+  local fallback_base = path == "" and (argv0_base ~= "" and argv0_base or name_base) or ""
   local agent
-  if base == "codex" then
+  if base == "codex" or fallback_base == "codex" then
     agent = "Codex"
-  elseif base == "claude" or base == "cux" or path:match("/claude/versions/[%d.]+$") then
+  elseif base == "claude" or base == "cux" or cleaned_path:match("/claude/versions/[%d.]+$")
+      or fallback_base == "claude" or fallback_base == "cux" then
     agent = "Claude Code"
+  elseif base == "agy" or base == "antigravity"
+      or argv0_base == "agy" or argv0_base == "antigravity"
+      or fallback_base == "agy" or fallback_base == "antigravity" then
+    agent = "Antigravity"
   elseif base:match("^node") and (argv0 == "pi" or script:match("/pi%-coding%-agent/dist/.*cli%.js$")) then
     agent = "Pi"
   end
@@ -300,9 +361,9 @@ function M.pi_request(target, pid, request)
   return response
 end
 
--- Native Codex/Claude adapters read only an explicitly registered transcript.
+-- Native Codex/Claude/Antigravity adapters read only an explicitly registered or PID-verified transcript.
 function M.agent_request(target, original, request)
-  local agents = { Codex = "codex", ["Claude Code"] = "claude" }
+  local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy" }
   local agent = original and agents[original.agent]
   assert(agent, "No supported native transcript adapter")
   assert(request.op == "replies" or request.op == "validate", "Unsupported agent annotation request")
@@ -310,6 +371,9 @@ function M.agent_request(target, original, request)
   local root = assert(source:match("^(.*[/\\])"), "Missing plugin directory") .. "../"
   local command = { "python3", root .. "integrations/session_replies.py", request.op,
     "--agent", agent, "--pid", tostring(original.pid), "--session", target.session_id, "--block", target.block_id }
+  if request.op == "replies" then
+    command[#command + 1] = "--include-prompts"
+  end
   if request.sessionId then
     command[#command + 1] = "--conversation"
     command[#command + 1] = request.sessionId

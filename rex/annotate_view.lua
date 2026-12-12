@@ -2,6 +2,9 @@
 local directory = debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])")
 local core = dofile(directory .. "annotate_core.lua")
 local seen = dofile(directory .. "annotate_seen.lua")
+local summarizer_mod = dofile(directory .. "annotate_summary.lua")
+local theme = dofile(directory .. "annotate_theme.lua")
+local markdown = dofile(directory .. "annotate_markdown.lua")
 local M = {}
 
 local annotation_palette = {
@@ -96,6 +99,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   vim.o.clipboard = ""
   vim.o.mouse = ""
   local function set_annotation_colors()
+    theme.apply()
     for kind, variants in pairs(annotation_palette) do
       local colors = variants[vim.o.background]
       vim.api.nvim_set_hl(0, "RexAnnotation" .. kind, {
@@ -106,32 +110,48 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   set_annotation_colors()
   local lines = vim.split(snapshot, "\n", { plain = true })
   local source = scratch(lines)
-  if on_back then dofile(directory .. "annotate_markdown.lua").apply(source, lines) end
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, source)
+  if on_back then
+    if target and target.render_markdown then
+      markdown.apply_rich(source, lines, target.render_markdown)
+    else
+      markdown.apply(source, lines)
+    end
+  end
   -- Keep help in an owned split: winbar truncates long detail titles and cannot reflow.
   vim.cmd("aboveleft 1new")
   local header_win = vim.api.nvim_get_current_win()
   local header = scratch({ "" })
+  local header_ns = vim.api.nvim_create_namespace("rex-annotate-header")
   vim.api.nvim_win_set_buf(header_win, header)
   vim.wo[header_win].winbar = ""
   vim.wo[header_win].statusline = " "
   vim.wo[header_win].cursorline = false
   vim.wo[header_win].number = false
+  vim.wo[header_win].winhighlight = "Normal:RexAnnotateHeader,EndOfBuffer:RexAnnotateHeader"
   vim.wo[header_win].relativenumber = false
   vim.wo[header_win].wrap = false
   vim.wo[header_win].winfixheight = true
   vim.api.nvim_set_current_win(win)
-  vim.wo[win].wrap = true
+  local function apply_wrap_options(target_win, enabled)
+    vim.wo[target_win].wrap = enabled
+    vim.wo[target_win].linebreak = true
+    vim.wo[target_win].breakindent = true
+    vim.wo[target_win].breakindentopt = "list:-1"
+    vim.wo[target_win].smoothscroll = true
+  end
+  apply_wrap_options(win, true)
   vim.wo[win].number = true
   vim.wo[win].cursorline = true
   if on_back then
-    vim.wo[win].conceallevel = 2
-    -- Reveal Markdown delimiters on the active line in Visual mode.
-    vim.wo[win].concealcursor = "n"
+    -- Keep conceallevel=0: Neovim counts concealed bytes toward soft-wrap width,
+    -- which causes lines with hidden Markdown link URLs to wrap far too early.
+    vim.wo[win].conceallevel = 0
   end
   local ns = vim.api.nvim_create_namespace("rex-annotate")
-  local draft = reply_drafts and reply_drafts.for_reply(reply_index) or core.draft(target.block_id)
+  local draft = reply_drafts and reply_drafts.for_reply(reply_index)
+    or core.draft(target.block_id, target.heading, target.strip_file_urls == true)
   local function dirty()
     if reply_drafts then return reply_drafts.dirty() end
     return draft.dirty
@@ -162,7 +182,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     if manager then
       actions = { "j/k move", "Enter edit", "x remove", "q/Esc back" }
     else
-      actions = { "v/V select", "Enter note", "Ctrl+Y/N Yes/No", "n/N notes", "\\n/\\N search", "Ctrl+E edit", "x remove", "m manage", "p preview",
+      actions = { "v/V select", "Enter note", "c general", "Ctrl+Y/N Yes/No", "]]/[[ headings", "n/N notes", "\\n/\\N search", "Ctrl+E edit", "x remove", "m manage", "p preview",
         "y copy", "Shift+Enter insert", "Ctrl+Enter send", "Ctrl+W wrap" }
       if on_back then actions[#actions + 1] = "Esc list" end
       actions[#actions + 1] = "q close"
@@ -182,6 +202,12 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     vim.bo[header].modifiable = true
     vim.api.nvim_buf_set_lines(header, 0, -1, false, help)
     vim.bo[header].modifiable = false
+    vim.api.nvim_buf_clear_namespace(header, header_ns, 0, -1)
+    if #help > 0 and #help[1] > 0 then
+      vim.api.nvim_buf_set_extmark(header, header_ns, 0, 0, {
+        end_col = #help[1], hl_group = "RexAnnotateHeaderTitle",
+      })
+    end
     local available = vim.api.nvim_win_get_height(win) + vim.api.nvim_win_get_height(header_win)
     local height = math.min(#help, math.max(1, available - 3))
     if vim.api.nvim_win_get_height(header_win) ~= height then vim.api.nvim_win_set_height(header_win, height) end
@@ -201,21 +227,23 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   local function refresh()
     vim.api.nvim_buf_clear_namespace(source, ns, 0, -1)
     for _, note in ipairs(draft.notes) do
-      local start_row, start_col = note.range[1] - 1, note.range[2]
-      local end_row, end_col = note.range[3] - 1, note.range[4]
-      local highlight = annotation_highlight(note.comment)
-      vim.api.nvim_buf_set_extmark(source, ns, start_row, start_col, {
-        end_row = end_row, end_col = end_col, hl_group = highlight, priority = 120,
-      })
-      local label_row, label_col = end_row, end_col
-      if note.range.mode == "V" and end_col == 0 and end_row > start_row then
-        label_row = end_row - 1
-        label_col = #lines[label_row + 1]
+      if note.range then
+        local start_row, start_col = note.range[1] - 1, note.range[2]
+        local end_row, end_col = note.range[3] - 1, note.range[4]
+        local highlight = annotation_highlight(note.comment)
+        vim.api.nvim_buf_set_extmark(source, ns, start_row, start_col, {
+          end_row = end_row, end_col = end_col, hl_group = highlight, priority = 120,
+        })
+        local label_row, label_col = end_row, end_col
+        if note.range.mode == "V" and end_col == 0 and end_row > start_row then
+          label_row = end_row - 1
+          label_col = #lines[label_row + 1]
+        end
+        vim.api.nvim_buf_set_extmark(source, ns, label_row, label_col, {
+          virt_text = { { "  [" .. note.id .. "] " .. vim.fn.strcharpart(note.comment:gsub("\n", " "), 0, 70), highlight } },
+          virt_text_pos = "eol",
+        })
       end
-      vim.api.nvim_buf_set_extmark(source, ns, label_row, label_col, {
-        virt_text = { { "  [" .. note.id .. "] " .. vim.fn.strcharpart(note.comment:gsub("\n", " "), 0, 70), highlight } },
-        virt_text_pos = "eol",
-      })
     end
     vim.wo[win].winbar = ""
     refresh_header()
@@ -292,15 +320,29 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     vim.bo[buf].bufhidden = ""
     vim.bo[buf].modified = false
     vim.o.hidden = false
-    local excerpt = scratch(vim.split(quote, "\n", { plain = true }))
-    editor_quote = excerpt
-    vim.bo[excerpt].bufhidden = "wipe"
+    local has_quote = type(quote) == "string" and quote ~= ""
+    local excerpt, quote_win
+    if has_quote then
+      excerpt = scratch(vim.split(quote, "\n", { plain = true }))
+      editor_quote = excerpt
+      vim.bo[excerpt].bufhidden = "wipe"
+    end
     local function layout()
       local width = math.max(1, math.min(72, vim.o.columns - 4))
       local col = math.max(0, math.floor((vim.o.columns - width - 2) / 2))
+      local common = { relative = "editor", style = "minimal", border = "rounded", width = width, col = col }
+      if not has_quote then
+        local height = math.max(3, math.min(10, vim.o.lines - 6))
+        local row = math.max(0, math.floor((vim.o.lines - height - 2) / 2))
+        return nil, vim.tbl_extend("force", common, {
+          row = row,
+          height = height,
+          title = width >= 54 and " General comment · Enter save / Shift+Enter newline " or " General comment ",
+          footer = " ^Y Yes / ^N No · Esc then q cancel ",
+        })
+      end
       local quote_height = math.max(1, math.min(4, math.floor((vim.o.lines - 7) / 3)))
       local height = math.max(1, math.min(8, vim.o.lines - quote_height - 7))
-      local common = { relative = "editor", style = "minimal", border = "rounded", width = width, col = col }
       return vim.tbl_extend("force", common, { row = 0, height = quote_height, focusable = false,
         title = width >= 28 and " Quote (PgUp/PgDn scroll) " or " Quote " }),
         vim.tbl_extend("force", common, { row = quote_height + 2, height = height,
@@ -308,21 +350,25 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
           footer = " ^Y Yes / ^N No " })
     end
     local quote_config, modal_config = layout()
-    local quote_win = vim.api.nvim_open_win(excerpt, false, quote_config)
-    vim.wo[quote_win].wrap = true
-    vim.wo[quote_win].linebreak = true
-    vim.wo[quote_win].smoothscroll = true
+    if has_quote then
+      quote_win = vim.api.nvim_open_win(excerpt, false, quote_config)
+      vim.wo[quote_win].wrap = true
+      vim.wo[quote_win].linebreak = true
+      vim.wo[quote_win].smoothscroll = true
+    end
     local modal = vim.api.nvim_open_win(buf, true, modal_config)
     local resize = vim.api.nvim_create_autocmd("VimResized", { group = group, callback = function()
-      if vim.api.nvim_win_is_valid(modal) and vim.api.nvim_win_is_valid(quote_win) then
+      if vim.api.nvim_win_is_valid(modal) then
         local quote_layout, modal_layout = layout()
-        vim.api.nvim_win_set_config(quote_win, quote_layout)
+        if quote_win and quote_layout and vim.api.nvim_win_is_valid(quote_win) then
+          vim.api.nvim_win_set_config(quote_win, quote_layout)
+        end
         vim.api.nvim_win_set_config(modal, modal_layout)
       end
     end })
     local function cleanup()
-      if editor_quote == excerpt then editor_quote = nil end
-      if vim.api.nvim_win_is_valid(quote_win) then vim.api.nvim_win_close(quote_win, true) end
+      if excerpt and editor_quote == excerpt then editor_quote = nil end
+      if quote_win and vim.api.nvim_win_is_valid(quote_win) then vim.api.nvim_win_close(quote_win, true) end
       if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
     end
     vim.api.nvim_create_autocmd("WinClosed", { group = group, pattern = tostring(modal), once = true, callback = function()
@@ -350,13 +396,15 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     mapping(buf, "i", "<S-CR>", "<CR>")
     mapping(buf, { "i", "n" }, "<C-y>", guarded(function() submit("Yes") end))
     mapping(buf, { "i", "n" }, "<C-n>", guarded(function() submit("No") end))
-    for _, key in ipairs({ "<PageUp>", "<PageDown>" }) do
-      mapping(buf, { "i", "n" }, key, guarded(function()
-        vim.api.nvim_win_call(quote_win, function()
-          local scroll = key == "<PageUp>" and "<C-y>" or "<C-e>"
-          vim.cmd.normal({ bang = true, args = { vim.api.nvim_win_get_height(quote_win) .. vim.keycode(scroll) } })
-        end)
-      end))
+    if quote_win then
+      for _, key in ipairs({ "<PageUp>", "<PageDown>" }) do
+        mapping(buf, { "i", "n" }, key, guarded(function()
+          vim.api.nvim_win_call(quote_win, function()
+            local scroll = key == "<PageUp>" and "<C-y>" or "<C-e>"
+            vim.cmd.normal({ bang = true, args = { vim.api.nvim_win_get_height(quote_win) .. vim.keycode(scroll) } })
+          end)
+        end))
+      end
     end
     mapping(buf, "n", "q", function()
       if contents() == (initial or "") or discard("Discard this comment edit?") then
@@ -417,8 +465,11 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     if not at_jump(vim.api.nvim_win_get_cursor(win)) then jumped = nil end
   end })
   local function jump(direction)
-    if #draft.notes == 0 then notify("No annotations yet"); return end
-    local ordered = vim.list_extend({}, draft.notes)
+    local ordered = {}
+    for _, note in ipairs(draft.notes) do
+      if note.range then ordered[#ordered + 1] = note end
+    end
+    if #ordered == 0 then notify("No anchored annotations yet"); return end
     table.sort(ordered, function(a, b)
       local ar, br = a.range, b.range
       if ar[1] == br[1] and ar[2] == br[2] then return a.id < b.id end
@@ -456,27 +507,74 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     for _, note in ipairs(draft.notes) do
       if at_jump(cursor) and note.id == jumped.id then edit_note(note); return end
       local r = note.range
-      if not match and not before(cursor[1], cursor[2], r[1], r[2])
+      if r and not match and not before(cursor[1], cursor[2], r[1], r[2])
         and before(cursor[1], cursor[2], r[3], r[4]) then match = note end
     end
-    if match then edit_note(match) else notify("No annotation here; jump with n or N") end
+    if match then edit_note(match) else notify("No annotation here; jump with n or N (or m to manage)") end
   end
   local function remove_on_line()
     local row = vim.api.nvim_win_get_cursor(win)[1]
     for index = #draft.notes, 1, -1 do
       local note = draft.notes[index]
       local range = note.range
-      local last = range[3] - (range[4] == 0 and 1 or 0)
-      if row >= range[1] and row <= last then
-        if confirm_removal(note) then
-          draft:remove(note.id)
-          refresh()
+      if range then
+        local last = range[3] - (range[4] == 0 and 1 or 0)
+        if row >= range[1] and row <= last then
+          if confirm_removal(note) then
+            draft:remove(note.id)
+            refresh()
+          end
+          return
         end
-        return
       end
     end
     notify("No annotation on this line")
   end
+  local headings = markdown.headings(lines)
+  local function jump_heading(direction, visual)
+    if #headings == 0 then
+      if not visual then notify("No Markdown headings") end
+      return
+    end
+    local count = math.max(1, vim.v.count1)
+    local row = vim.api.nvim_win_get_cursor(win)[1]
+    local target_row
+    if direction > 0 then
+      local found = 0
+      for _, hrow in ipairs(headings) do
+        if hrow > row then
+          found = found + 1
+          target_row = hrow
+          if found == count then break end
+        end
+      end
+      if not target_row then
+        target_row = visual and #lines or headings[1]
+      end
+    else
+      local found = 0
+      for index = #headings, 1, -1 do
+        local hrow = headings[index]
+        if hrow < row then
+          found = found + 1
+          target_row = hrow
+          if found == count then break end
+        end
+      end
+      if not target_row then
+        target_row = visual and 1 or headings[#headings]
+      end
+    end
+    vim.api.nvim_win_set_cursor(win, { target_row, 0 })
+  end
+  mapping(source, "n", "]]", guarded(function() jump_heading(1, false) end))
+  mapping(source, "n", "[[", guarded(function() jump_heading(-1, false) end))
+  mapping(source, "n", "]h", guarded(function() jump_heading(1, false) end))
+  mapping(source, "n", "[h", guarded(function() jump_heading(-1, false) end))
+  mapping(source, "x", "]]", guarded(function() jump_heading(1, true) end))
+  mapping(source, "x", "[[", guarded(function() jump_heading(-1, true) end))
+  mapping(source, "x", "]h", guarded(function() jump_heading(1, true) end))
+  mapping(source, "x", "[h", guarded(function() jump_heading(-1, true) end))
   local next_note = guarded(function() jump(1) end)
   local prev_note = guarded(function() jump(-1) end)
   mapping(source, "n", "n", next_note)
@@ -486,8 +584,22 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   vim.keymap.set("n", "\\N", "N", { buffer = source, silent = true })
   mapping(source, "n", "<C-e>", guarded(edit_at_cursor))
   mapping(source, "n", "x", guarded(remove_on_line))
+  local function copy_selection()
+    local mode = vim.fn.mode()
+    assert(mode == "v" or mode == "V" or mode == "\22", "Use v or V to select text first")
+    assert(services.copy, "Clipboard copy is unavailable on this client")
+    local selected = vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode, exclusive = false })
+    local value = table.concat(selected, "\n")
+    vim.cmd.normal({ args = { vim.api.nvim_replace_termcodes("<Esc>", true, false, true) }, bang = true })
+    services.copy(value)
+    notify("Copied selection")
+  end
   mapping(source, "x", "<CR>", guarded(comment_selection))
+  mapping(source, "x", "y", guarded(copy_selection))
   mapping(source, "n", "<CR>", guarded(comment_current_line))
+  mapping(source, "n", "c", guarded(function()
+    comment(nil, "", function(value) draft:add_general(value) end)
+  end))
   mapping(source, "n", "<C-y>", guarded(function() comment_current_line("Yes") end))
   mapping(source, "n", "<C-n>", guarded(function() comment_current_line("No") end))
   function session:manage(return_to_picker)
@@ -504,7 +616,8 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       for _, entry in ipairs(entries) do
         local note = entry.note
         local prefix = entry.reply and ("Reply " .. entry.reply .. " · ") or ""
-        result[#result + 1] = prefix .. string.format("[%d] L%d:%d  %s", note.id, note.range[1], note.range[2] + 1,
+        local location = note.range and string.format("L%d:%d", note.range[1], note.range[2] + 1) or "General"
+        result[#result + 1] = prefix .. string.format("[%d] %s  %s", note.id, location,
           note.comment:gsub("%s+", " "))
       end
       return #result > 0 and result or { "No annotations left. Press q or Esc to go back." }
@@ -625,7 +738,9 @@ local function relative_time(timestamp)
   return future and ("+" .. label) or label
 end
 
-function M.pick_replies(replies, target, services, agent_title, conversation, state_home)
+function M.pick_replies(replies, target, services, agent_title, conversation, state_home, picker_opts)
+  picker_opts = picker_opts or {}
+  theme.apply()
   agent_title = agent_title or "Pi"
   assert(type(agent_title) == "string" and agent_title:match("%S") and #agent_title <= 80,
     "Invalid assistant title")
@@ -633,7 +748,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   local heading = agent_title == "Pi" and "PI REPLIES" or agent_title .. " REPLIES"
   assert(type(replies) == "table" and #replies > 0,
     "No visible assistant replies in the active " .. agent_title .. " session")
-  local lines = { "j/k move · Enter open · p preview · m manage · / search · q close", "" }
+  local lines = { "j/k move · Ctrl+D/U scroll · Enter open · p preview · m manage · / search · q/Esc close", "" }
   local by_row = {}
   for index = #replies, 1, -1 do
     local reply = replies[index]
@@ -649,17 +764,23 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     by_row[#lines] = reply
   end
   local buf = scratch(lines)
+  local last_opened_ns = vim.api.nvim_create_namespace("rex-annotate-picker-last-opened")
+  local last_opened_row
+  local function apply_last_opened(row)
+    vim.api.nvim_buf_clear_namespace(buf, last_opened_ns, 0, -1)
+    vim.api.nvim_buf_set_extmark(buf, last_opened_ns, row - 1, 0, {
+      virt_lines = { { { "── Last opened ──", "Comment" } } },
+      virt_lines_above = true,
+    })
+  end
   -- Take one snapshot per pane. The divider is visual only, not a reply row.
   if conversation then
     local previous = seen.open(agent_title, conversation, seen.reply_key(replies[#replies]), state_home)
     if previous then
       for row = 3, #lines do
         if seen.reply_key(by_row[row]) == previous then
-          local namespace = vim.api.nvim_create_namespace("rex-annotate-picker-last-opened")
-          vim.api.nvim_buf_set_extmark(buf, namespace, row - 1, 0, {
-            virt_lines = { { { "── Last opened ──", "Comment" } } },
-            virt_lines_above = true,
-          })
+          last_opened_row = row
+          apply_last_opened(row)
           break
         end
       end
@@ -671,7 +792,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   vim.wo[win].number = false
   vim.wo[win].cursorline = true
   vim.wo[win].winbar = statusline_text(heading) .. " %<· newest first · Enter opens reply"
-  local drafts = core.reply_drafts(target.block_id, #replies)
+  local drafts = core.reply_drafts(target.block_id, #replies, target.heading, target.strip_file_urls)
   local note_marks = vim.api.nvim_create_namespace("rex-annotate-picker-notes")
   local function note_count(count) return count .. (count == 1 and " note" or " notes") end
   local function picker_status()
@@ -693,6 +814,134 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     end
   end
   picker_status()
+  local pending_marks = vim.api.nvim_create_namespace("rex-annotate-picker-summary-pending")
+  local function clear_pending_mark(row)
+    if vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_del_extmark, buf, pending_marks, row)
+    end
+  end
+  local function set_pending_mark(row)
+    if vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_set_extmark, buf, pending_marks, row - 1, 0, {
+        id = row,
+        virt_text = { { "  …", "Comment" } },
+        virt_text_pos = "eol",
+      })
+    end
+  end
+  local function update_picker_row(row, summary_text)
+    if not vim.api.nvim_buf_is_valid(buf) then return end
+    local reply = by_row[row]
+    if not reply then return end
+    clear_pending_mark(row)
+    local updated = string.format("%6s  %s", relative_time(reply.timestamp), summary_text)
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, row - 1, row, false, { updated })
+    vim.bo[buf].modifiable = false
+    refresh_note_mark(row)
+    if last_opened_row == row then apply_last_opened(row) end
+  end
+  local summary_job
+  if target and target.summary then
+    local summary_items = {}
+    for row = 3, #lines do
+      local reply = by_row[row]
+      if reply then
+        summary_items[#summary_items + 1] = { row = row, key = seen.reply_key(reply), reply = reply }
+      end
+    end
+    summary_job = summarizer_mod.start(summary_items, target.summary, {
+      on_summary = function(row, text) update_picker_row(row, text) end,
+      on_done = function(row) clear_pending_mark(row) end,
+    })
+    for row, text in pairs(summary_job.cached) do
+      update_picker_row(row, text)
+    end
+    for row in pairs(summary_job.pending) do
+      set_pending_mark(row)
+    end
+  end
+  local function cancel_summaries()
+    if summary_job then
+      summary_job.cancel()
+      summary_job = nil
+    end
+  end
+  local preview_win, preview_buf, preview_row
+  local function close_reply_preview()
+    if preview_win and vim.api.nvim_win_is_valid(preview_win) then
+      pcall(vim.api.nvim_win_close, preview_win, true)
+    end
+    if preview_buf and vim.api.nvim_buf_is_valid(preview_buf) then
+      pcall(vim.api.nvim_buf_delete, preview_buf, { force = true })
+    end
+    preview_win, preview_buf, preview_row = nil, nil, nil
+  end
+  local function update_reply_preview()
+    if not (preview_win and vim.api.nvim_win_is_valid(preview_win)
+        and preview_buf and vim.api.nvim_buf_is_valid(preview_buf)
+        and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf) then
+      return
+    end
+    local row = vim.api.nvim_win_get_cursor(win)[1]
+    local reply = by_row[row]
+    if not reply then
+      if preview_row ~= 0 then
+        preview_row = 0
+        vim.bo[preview_buf].modifiable = true
+        vim.api.nvim_buf_set_lines(preview_buf, 0, -1, false, { "(Move to a reply row to preview)" })
+        vim.bo[preview_buf].modifiable = false
+        vim.wo[preview_win].winbar = " Reply preview"
+      end
+      return
+    end
+    if preview_row == row then return end
+    preview_row = row
+    local reply_lines = vim.split(reply.text, "\n", { plain = true })
+    vim.bo[preview_buf].modifiable = true
+    vim.api.nvim_buf_set_lines(preview_buf, 0, -1, false, reply_lines)
+    vim.bo[preview_buf].modifiable = false
+    if target and target.render_markdown then
+      markdown.apply_rich(preview_buf, reply_lines, target.render_markdown)
+    else
+      markdown.apply(preview_buf, reply_lines)
+    end
+    vim.wo[preview_win].winbar = " Reply preview (" .. statusline_text(relative_time(reply.timestamp)) .. ") %<· Enter to annotate"
+    pcall(vim.api.nvim_win_set_cursor, preview_win, { 1, 0 })
+  end
+  local function open_reply_preview()
+    if vim.o.lines < 12 or not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then
+      return
+    end
+    if preview_win and vim.api.nvim_win_is_valid(preview_win) then
+      update_reply_preview()
+      return
+    end
+    local list_height = math.max(5, math.min(#lines + 1, math.floor(vim.o.lines * 0.35)))
+    local preview_height = math.max(5, vim.o.lines - list_height - 2)
+    vim.api.nvim_set_current_win(win)
+    vim.cmd("belowright " .. preview_height .. "new")
+    preview_win = vim.api.nvim_get_current_win()
+    preview_buf = scratch({ "" })
+    vim.api.nvim_win_set_buf(preview_win, preview_buf)
+    vim.wo[preview_win].wrap = true
+    vim.wo[preview_win].linebreak = true
+    vim.wo[preview_win].breakindent = true
+    vim.wo[preview_win].breakindentopt = "list:-1"
+    vim.wo[preview_win].smoothscroll = true
+    vim.wo[preview_win].number = false
+    vim.wo[preview_win].relativenumber = false
+    vim.wo[preview_win].cursorline = false
+    vim.wo[preview_win].conceallevel = 0
+    vim.wo[preview_win].statusline = " "
+    preview_row = nil
+    vim.api.nvim_set_current_win(win)
+    update_reply_preview()
+  end
+  local picker_group = vim.api.nvim_create_augroup("rex-annotate-picker-" .. buf, { clear = true })
+  vim.api.nvim_create_autocmd("CursorMoved", { group = picker_group, buffer = buf, callback = update_reply_preview })
+  vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, { group = picker_group, buffer = buf, callback = cancel_summaries })
+  vim.api.nvim_create_autocmd("VimLeavePre", { group = picker_group, once = true, callback = cancel_summaries })
   local function can_quit()
     return not drafts.dirty() or vim.fn.confirm("Discard unfinished annotations?", "&Keep editing\n&Discard", 1) == 2
   end
@@ -704,14 +953,20 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   guard_quit(buf)
   local function quit()
     if not can_quit() then return end
+    cancel_summaries()
+    close_reply_preview()
     drafts.mark_clean() -- Do not prompt again during the native quit event.
     if services.quit then services.quit() else vim.cmd("qa!") end
   end
   vim.api.nvim_win_set_cursor(win, { 3, 0 })
+  if picker_opts.show_preview ~= false then
+    open_reply_preview()
+  end
   local picker = { picker = buf, replies = replies }
   local function open_reply(row)
     local reply = by_row[row]
     assert(reply, "Select an assistant reply first")
+    close_reply_preview()
     local selected_cursor = vim.api.nvim_win_get_cursor(win)
     local picker_options = {
       wrap = vim.wo[win].wrap,
@@ -734,6 +989,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       picker_status()
       vim.api.nvim_win_set_cursor(win, selected_cursor)
       vim.api.nvim_set_current_win(win)
+      open_reply_preview()
       return true
     end
     local source_title = agent_title == "Pi" and "PI REPLY" or agent_title .. " REPLY"
@@ -758,21 +1014,38 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     deliver_draft("send", drafts.format())
   end))
   mapping(buf, "n", "p", guarded(function()
+    local payload = drafts.format()
+    assert(payload ~= "", "Add an annotation first")
+    close_reply_preview()
     local saved_view = vim.fn.winsaveview()
     local winbar, wrap = vim.wo[win].winbar, vim.wo[win].wrap
-    local payload = drafts.format()
     local preview = preview_buffer(win, payload, function()
       vim.api.nvim_win_set_buf(win, buf)
       vim.wo[win].winbar, vim.wo[win].wrap = winbar, wrap
       vim.fn.winrestview(saved_view)
+      open_reply_preview()
     end, guarded(function(kind)
       deliver_draft(kind, payload)
     end))
     vim.wo[win].winbar = " Feedback preview %<· Esc back · y copy · Shift+Enter insert · Ctrl+Enter send"
     vim.wo[win].wrap = true
+    vim.wo[win].linebreak = true
+    vim.wo[win].breakindent = true
+    vim.wo[win].breakindentopt = "list:-1"
     guard_quit(preview)
   end))
+  local function scroll_reply_preview(direction)
+    if not (preview_win and vim.api.nvim_win_is_valid(preview_win)) then return end
+    vim.api.nvim_win_call(preview_win, function()
+      local height = math.max(1, math.floor(vim.api.nvim_win_get_height(preview_win) / 2))
+      local key = direction > 0 and "<C-e>" or "<C-y>"
+      vim.cmd.normal({ bang = true, args = { height .. vim.keycode(key) } })
+    end)
+  end
+  mapping(buf, "n", "<C-d>", guarded(function() scroll_reply_preview(1) end))
+  mapping(buf, "n", "<C-u>", guarded(function() scroll_reply_preview(-1) end))
   mapping(buf, "n", "q", quit)
+  mapping(buf, "n", "<Esc>", quit)
   picker.select = open_reply
   return picker
 end
@@ -786,6 +1059,7 @@ local function api(method, args)
 end
 
 function M.start(target)
+  theme.apply()
   -- Covers q, :quit/:qa, and the startup-error screen, but only after any
   -- discard confirmation has allowed exit. Never steal deliberately moved focus.
   vim.api.nvim_create_autocmd("VimLeavePre", { once = true, callback = function()
@@ -812,8 +1086,17 @@ function M.start(target)
       pi_response = result
       assert(type(pi_response.replies) == "table", "Pi bridge returned no reply list")
     elseif original then
-      native_response = core.agent_request(target, original, { op = "replies" })
-      assert(type(native_response.replies) == "table", "Agent adapter returned no reply list")
+      local agent_ok, result = pcall(core.agent_request, target, original, { op = "replies" })
+      if agent_ok and type(result) == "table" and type(result.replies) == "table" and #result.replies > 0 then
+        native_response = result
+      elseif original.agent == "Antigravity" then
+        -- Fall back to terminal snapshot while keeping `original` so insert/send still work.
+        snapshot = core.capture(api, target)
+      else
+        assert(agent_ok, result)
+        native_response = result
+        assert(type(native_response.replies) == "table", "Agent adapter returned no reply list")
+      end
     else
       snapshot = core.capture(api, target)
     end
@@ -825,8 +1108,17 @@ function M.start(target)
       insert_requires_confirmation = pi_response == nil,
       copy = function(payload)
         assert(target.clipboard ~= false, "Clipboard copy is unavailable from Rex on iPhone or iPad")
-        local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
-        assert(result.code == 0, "Clipboard failed; draft kept")
+        local ok, osc52 = pcall(require, "vim.ui.clipboard.osc52")
+        if ok and type(osc52) == "table" and type(osc52.copy) == "function" then
+          osc52.copy("+")(vim.split(payload, "\n", { plain = true }))
+          return
+        end
+        if vim.fn.executable("/usr/bin/pbcopy") == 1 then
+          local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
+          assert(result.code == 0, "Clipboard failed; draft kept")
+          return
+        end
+        error("Clipboard copy is unavailable on this host")
       end,
       insert = function(payload)
         local pi_insert = pi_response and function(value)
@@ -850,7 +1142,14 @@ function M.start(target)
     }
     local response = pi_response or native_response
     if response then
-      M.pick_replies(response.replies, target, services, original.agent, response.sessionId)
+      if target.summary == nil then target.summary = true end
+      if target.render_markdown == nil then target.render_markdown = true end
+      local auto_open = target.auto_open_latest ~= false
+      local picker = M.pick_replies(response.replies, target, services, original.agent, response.sessionId, nil,
+        { show_preview = not auto_open })
+      if auto_open then
+        picker.select(3)
+      end
     else
       M.open(snapshot, target, services)
     end

@@ -1,12 +1,42 @@
 -- Rex annotation entry point. Load this module from its installed repository.
+local load_mode = ...
 local pending = {}
+local synced_servers = {}
 local source_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local directory = assert(source_path:match("^(.*[/\\])"), "Missing plugin directory")
+local root_directory = assert(directory:match("^(.*)[/\\]rex[/\\]$"), "Missing plugin root directory")
+
+local plugin_opts = {}
 
 local function call(method, args)
   local result, err = rex.call(method, args)
   if not result then error(err or (method .. " failed"), 0) end
   return result
+end
+
+local function inspect_client(ctx, source)
+  local result, err = rex.call("client.inspect", { client_id = ctx.client_id })
+  if result and result.client then return result.client end
+  if ctx.server and ctx.server ~= "" and source and source.owner then
+    local remote, rerr = rex.call("client.inspect", { client_id = source.owner })
+    if remote and remote.client then return remote.client end
+    err = rerr or err
+  end
+  if ctx.server and ctx.server ~= "" then
+    local local_res = rex.exec({
+      "zsh", "-l", "-c",
+      'rex api call client.inspect "$1"',
+      "rex-annotate-client",
+      rex.json.encode({ client_id = ctx.client_id }),
+    }, { timeout = 3 })
+    if local_res and local_res.ok and local_res.stdout then
+      local ok, decoded = pcall(rex.json.decode, local_res.stdout)
+      if ok and type(decoded) == "table" and decoded.client then
+        return decoded.client
+      end
+    end
+  end
+  error(err or "client.inspect failed", 0)
 end
 
 local function local_target(ctx)
@@ -15,7 +45,7 @@ local function local_target(ctx)
   end
   local source = call("session.describe_block", { session_id = ctx.session_id, block_id = ctx.block_id }).block
   local server = call("server.status", {})
-  local client = call("client.inspect", { client_id = ctx.client_id }).client
+  local client = inspect_client(ctx, source)
   if source.creator_name ~= "com.superlogical.terminal" or not source.window_id then
     error("Annotate needs a placed terminal pane", 0)
   end
@@ -24,21 +54,33 @@ local function local_target(ctx)
   end
   local platform = (client.info or {}).platform
   local principal = client.principal or {}
-  local local_mac = platform == "macos" and principal.transport == "unix"
-  local ios = platform == "ios" and principal.transport == "tailscale" and principal.kind == "tailscale"
+  local untagged_tailscale = principal.transport == "tailscale" and principal.kind == "tailscale"
     and (principal.tags == nil or next(principal.tags) == nil)
-  if not local_mac and not ios then
-    error("Annotation supports local macOS or iPhone/iPad clients connected through Tailscale", 0)
+  local local_mac = platform == "macos" and principal.transport == "unix"
+  local remote_mac = platform == "macos" and untagged_tailscale
+  local ios = platform == "ios" and untagged_tailscale
+  if not local_mac and not remote_mac and not ios then
+    error("Annotation supports local macOS or macOS/iOS clients connected through Tailscale", 0)
   end
   return {
     session_id = ctx.session_id, block_id = ctx.block_id,
-    window_id = source.window_id, client_id = ctx.client_id, clipboard = local_mac, separate_tab = ios,
+    window_id = source.window_id, client_id = ctx.client_id,
+    clipboard = local_mac or remote_mac, separate_tab = ios,
+    remote = ctx.server ~= nil and ctx.server ~= "",
+    auto_open_latest = plugin_opts.auto_open_latest,
+    heading = plugin_opts.heading,
+    strip_file_urls = plugin_opts.strip_file_urls,
+    render_markdown = plugin_opts.render_markdown == nil and true or plugin_opts.render_markdown,
+    summary = plugin_opts.summary == nil and true or plugin_opts.summary,
   }
 end
 
 local function executable(name)
-  local found = rex.exec({ "/usr/bin/which", name }, { timeout = 3 })
   local candidates = { "/opt/homebrew/bin/" .. name, "/usr/local/bin/" .. name, "/usr/bin/" .. name }
+  local login_found = rex.exec({ "zsh", "-l", "-c", 'command -v "$1"', "rex-annotate-which", name }, { timeout = 3 })
+  local login_resolved = login_found and login_found.ok and (login_found.stdout or ""):match("^(/[^\r\n]+)")
+  if login_resolved then table.insert(candidates, 1, login_resolved) end
+  local found = rex.exec({ "/usr/bin/which", name }, { timeout = 3 })
   local resolved = found and found.ok and (found.stdout or ""):match("^(/[^\r\n]+)")
   if resolved then table.insert(candidates, 1, resolved) end
   for _, candidate in ipairs(candidates) do
@@ -48,10 +90,35 @@ local function executable(name)
   error(name .. " is unavailable; install it on PATH or with Homebrew", 0)
 end
 
+local function sync_remote_runtime(server_name)
+  if synced_servers[server_name] then return end
+  local script = [[
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/rex-annotation"
+cp -R "$2" "$3" "$tmp/rex-annotation/" || exit 1
+find "$tmp/rex-annotation" -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+rex --server "$1" cp -r "$tmp/rex-annotation" :.cache
+]]
+  local result = rex.exec({
+    "zsh", "-l", "-c",
+    script,
+    "rex-annotate-sync",
+    server_name,
+    root_directory .. "/rex",
+    root_directory .. "/integrations",
+  }, { timeout = 15 })
+  if not result or not result.ok then
+    error("Could not sync rex-annotation helpers to " .. tostring(server_name) .. ": "
+      .. tostring(result and (result.stderr or result.stdout) or "unknown error"), 0)
+  end
+  synced_servers[server_name] = true
+end
+
 local function open_panel(ctx, panel)
   local target = local_target(ctx)
   if panel.mode then target.mode = panel.mode end
-  local key = ctx.session_id .. "/" .. ctx.block_id .. "/" .. panel.id
+  local key = (ctx.server or "local") .. "/" .. ctx.session_id .. "/" .. ctx.block_id .. "/" .. panel.id
   if pending[key] then error("A " .. panel.title:lower() .. " view is already opening", 0) end
   pending[key] = true
   local ok, result = pcall(function()
@@ -67,24 +134,43 @@ local function open_panel(ctx, panel)
     core_file:close()
     local core = dofile(core_path)
     local target_json = rex.json.encode(target)
-    local program = executable("nvim")
-    local view = directory .. panel.view
-    local file = io.open(view, "r")
-    if not file then error("Missing plugin helper " .. view .. "; reinstall rex-annotation", 0) end
-    file:close()
-    local command = { program, "--noplugin", "-u", "NONE", "-i", "NONE", "-n",
-      "--cmd", "set nomodeline noswapfile noundofile nobackup nowritebackup",
-      "-c", string.format("lua dofile(%q).start(vim.json.decode(%q))", view, target_json) }
+    local command
+    if ctx.server and ctx.server ~= "" then
+      sync_remote_runtime(ctx.server)
+      command = {
+        "zsh", "-l", "-c",
+        string.format(
+          'REX_ANNOTATE_TARGET="$1" exec nvim --noplugin -u NONE -i NONE -n '
+            .. '--cmd "set nomodeline noswapfile noundofile nobackup nowritebackup" '
+            .. '-c "lua dofile(vim.fn.expand(\'~/.cache/rex-annotation/rex/%s\')).start(vim.json.decode(vim.env.REX_ANNOTATE_TARGET))"',
+          panel.view
+        ),
+        "rex-annotate",
+        target_json,
+      }
+    else
+      local program = executable("nvim")
+      local view = directory .. panel.view
+      local file = io.open(view, "r")
+      if not file then error("Missing plugin helper " .. view .. "; reinstall rex-annotation", 0) end
+      file:close()
+      command = { "zsh", "-l", "-c", 'exec "$@"', "rex-annotate",
+        program, "--noplugin", "-u", "NONE", "-i", "NONE", "-n",
+        "--cmd", "set nomodeline noswapfile noundofile nobackup nowritebackup",
+        "-c", string.format("lua dofile(%q).start(vim.json.decode(%q))", view, target_json) }
+    end
 
+    local layer_bg = type(plugin_opts.background) == "string" and plugin_opts.background or "#161922"
     local layout = { block = { flavor = "com.superlogical.terminal.shell", label = label,
       options = { shell = "none", login = false, command = command,
+        theme = { background = layer_bg },
         exit = { on_completion = true, quick_exit_threshold_ms = 0 } } } }
     local placement
     if target.separate_tab then
       placement = call("session.new_window", { session_id = ctx.session_id, window_label = panel.window_label,
         layout = layout, focus = true })
     else
-      local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target)
+      local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target, plugin_opts.bounds)
       placement = call("session.new_layer", { session_id = ctx.session_id, window_id = target.window_id,
         bounds = bounds, focus = true, layout = layout })
     end
@@ -121,24 +207,61 @@ local function open_panel(ctx, panel)
   return result
 end
 
-rex.action{
-  name = "annotate_open", title = "Annotate Agent Reply or Terminal Output", category = "Annotations", args = {},
-  description = "Pick an agent reply or capture terminal output; annotate, copy, insert, or send",
-  run = function(ctx)
-    return open_panel(ctx, { id = "annotation", title = "Annotation", block_label = "Annotation",
-      window_label = "Annotations", view = "annotate_view.lua" })
-  end,
-}
-rex.action{
-  name = "bookmarks_open", title = "Bookmarks", category = "Bookmarks", args = {},
-  description = "Browse, create, edit, and remove bookmarks shared across coding agents",
-  run = function(ctx)
-    return open_panel(ctx, { id = "bookmarks", title = "Bookmarks", block_label = "Bookmarks",
-      window_label = "Bookmarks", view = "annotate_view.lua", mode = "bookmarks" })
-  end,
-}
-rex.bind("ctrl+s>o", "annotate_open")
-rex.bind("ctrl+s>b", "bookmarks_open")
-rex.bind("cmd+shift+o", "annotate_open")
--- Match hardware events that identify the physical O key instead of layout text.
-rex.bind("cmd+shift+[KeyO]", "annotate_open")
+local M = {}
+local registered_default = false
+
+local function bind_keys(key_opt, action_name, defaults)
+  if key_opt == false then
+    return
+  end
+  if type(key_opt) == "string" then
+    if key_opt ~= "" then
+      rex.bind(key_opt, action_name)
+    end
+  elseif type(key_opt) == "table" then
+    for _, key in ipairs(key_opt) do
+      if type(key) == "string" and key ~= "" then
+        rex.bind(key, action_name)
+      end
+    end
+  else
+    for _, key in ipairs(defaults) do
+      rex.bind(key, action_name)
+    end
+  end
+end
+
+function M.setup(opts)
+  if opts == nil and registered_default then
+    return M
+  end
+  registered_default = (opts == nil)
+  opts = opts or {}
+  plugin_opts = opts
+  rex.action{
+    name = "annotate_open", title = "Annotate Agent Reply or Terminal Output", category = "Annotations", args = {},
+    description = "Pick an agent reply or capture terminal output; annotate, copy, insert, or send",
+    run = function(ctx)
+      return open_panel(ctx, { id = "annotation", title = "Annotation", block_label = "Annotation",
+        window_label = "Annotations", view = "annotate_view.lua" })
+    end,
+  }
+  rex.action{
+    name = "bookmarks_open", title = "Bookmarks", category = "Bookmarks", args = {},
+    description = "Browse, create, edit, and remove bookmarks shared across coding agents",
+    run = function(ctx)
+      return open_panel(ctx, { id = "bookmarks", title = "Bookmarks", block_label = "Bookmarks",
+        window_label = "Bookmarks", view = "annotate_view.lua", mode = "bookmarks" })
+    end,
+  }
+  -- Match hardware events that identify the physical O key instead of layout text.
+  bind_keys(opts.key, "annotate_open", { "ctrl+s>o", "cmd+shift+o", "cmd+shift+[KeyO]" })
+  bind_keys(opts.bookmarks_key, "bookmarks_open", { "ctrl+s>b" })
+  return M
+end
+
+if load_mode ~= "module" then
+  M.setup()
+end
+
+return M
