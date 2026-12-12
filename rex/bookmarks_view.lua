@@ -36,21 +36,35 @@ local python_whitespace = {
 }
 
 local function trim_title(title)
-  local changed = true
-  while changed do
-    changed = false
+  -- Keep indices into the original string; repeatedly shortening it would
+  -- copy the remaining title once per whitespace character.
+  local first, last = 1, #title
+  while first <= last do
+    local found = false
     for _, whitespace in ipairs(python_whitespace) do
-      if title:sub(1, #whitespace) == whitespace then
-        title = title:sub(#whitespace + 1)
-        changed = true
-      end
-      if title:sub(-#whitespace) == whitespace then
-        title = title:sub(1, -#whitespace - 1)
-        changed = true
+      local next_last = first + #whitespace - 1
+      if next_last <= last and title:sub(first, next_last) == whitespace then
+        first = next_last + 1
+        found = true
+        break
       end
     end
+    if not found then break end
   end
-  return title
+  while first <= last do
+    local found = false
+    for _, whitespace in ipairs(python_whitespace) do
+      local previous_first = last - #whitespace + 1
+      if previous_first >= first and title:sub(previous_first, last) == whitespace then
+        last = previous_first - 1
+        found = true
+        break
+      end
+    end
+    if not found then break end
+  end
+  if first == 1 and last == #title then return title end
+  return title:sub(first, last)
 end
 
 local function valid_title(title)
