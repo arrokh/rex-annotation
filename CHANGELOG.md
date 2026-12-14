@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.18
+
+- Add Amber setup, Antigravity replies, remote bookmark copying, and richer reply navigation.
+- Keep long links and table cells readable in reply detail. Scope summaries to their conversation and Claude prompts to the active branch.
+
 ## 0.2.17
 
 - Move the shared bookmarks shortcut to `Ctrl+S`, then `b`.
