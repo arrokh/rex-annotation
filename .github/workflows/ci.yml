@@ -35,12 +35,24 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Install test dependencies
-        run: brew install neovim python@3.14
-      - name: Unit and integration fixtures
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Install pinned Neovim binary
+        working-directory: ${{ runner.temp }}
         run: |
-          export PATH="$(brew --prefix python@3.14)/libexec/bin:$PATH"
-          npm test
+          case "$(uname -m)" in
+            x86_64) arch=x86_64; sha=1a50e1483158dd5a12e7ebdbdef194848950e25589e948ddfa00ec02fd49c7b5 ;;
+            arm64) arch=arm64; sha=465d836c7a5bf950f026c4f2debc4764f5699a26e56f431da098bcbbfeab2c70 ;;
+            *) exit 1 ;;
+          esac
+          archive="nvim-macos-$arch.tar.gz"
+          curl --fail --location --retry 3 --output "$archive" "https://github.com/neovim/neovim/releases/download/v0.12.7/$archive"
+          echo "$sha  $archive" | shasum -a 256 --check
+          tar -xzf "$archive"
+          echo "$PWD/nvim-macos-$arch/bin" >> "$GITHUB_PATH"
+      - name: Unit and integration fixtures
+        run: npm test
       - name: Validate Homebrew package
         run: |
           python3 scripts/brew-package.py
