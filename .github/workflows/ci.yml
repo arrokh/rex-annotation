@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   tests:
-    runs-on: macos-latest
+    # Use the standard Intel pool while hosted macOS arm64 capacity is constrained.
+    runs-on: macos-26-intel
     timeout-minutes: 15
     env:
       HOMEBREW_NO_ANALYTICS: "1"
