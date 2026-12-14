@@ -1579,7 +1579,7 @@ test("narrow-window reply detail keeps wrapped table cells aligned, preserves lo
     -- Do not use the option under test to decide whether to assert on it.
     if vim.bo[session.source].filetype == "markdown" then
       eq(2, vim.wo[0].conceallevel)
-      local details_col, r12_col, link_line_width
+      local details_col, continuation_col, link_line_width
       for r = 1, 24 do
         local row_chars = {}
         for c = 1, 112 do
@@ -1591,11 +1591,13 @@ test("narrow-window reply detail keeps wrapped table cells aligned, preserves lo
         end
         local dc = s:find("Details", 1, true)
         if dc then details_col = vim.fn.strdisplaywidth(s:sub(1, dc - 1)) + 1 end
-        local rc = s:find("R12", 1, true)
-        if rc then r12_col = vim.fn.strdisplaywidth(s:sub(1, rc - 1)) + 1 end
+        local rc = s:find("R%d%d")
+        if rc and not continuation_col and not s:find("R01", 1, true) then
+          continuation_col = vim.fn.strdisplaywidth(s:sub(1, rc - 1)) + 1
+        end
       end
-      assert(details_col and r12_col, "Expected table header Details and continuation R12 on screen")
-      eq(details_col, r12_col)
+      assert(details_col and continuation_col, "Expected table header and a wrapped continuation on screen")
+      eq(details_col, continuation_col)
       assert(link_line_width and link_line_width >= 90,
         "Expected long-link line to fill width instead of wrapping prematurely (got " .. tostring(link_line_width) .. ")")
     end
