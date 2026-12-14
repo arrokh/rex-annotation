@@ -380,9 +380,14 @@ class SessionRepliesTests(unittest.TestCase):
 
         plain = replies._parse_transcript("agy", str(transcript), agy_id)
         self.assertEqual(len(plain), 1)
-        self.assertEqual(plain[0]["id"], "step-3")
+        self.assertEqual(plain[0]["id"], f"{agy_id}:step-3")
         self.assertEqual(plain[0]["text"], "First line\nSecond line")
         self.assertNotIn("prompt", plain[0])
+
+        other_id = "44444444-4444-4444-8444-444444444444"
+        other_plain = replies._parse_transcript("agy", str(transcript), other_id)
+        self.assertEqual(other_plain[0]["id"], f"{other_id}:step-3")
+        self.assertNotEqual(plain[0]["id"], other_plain[0]["id"])
 
         with_prompts = replies._parse_transcript("agy", str(transcript), agy_id, include_prompts=True)
         self.assertEqual(with_prompts[0]["prompt"], "Fix the wrapping bug")

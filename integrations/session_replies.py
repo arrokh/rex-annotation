@@ -823,7 +823,7 @@ def _agy_replies(path: Path, conversation_id: str, data: bytes,
             continue
         step_index = entry.get("step_index")
         if isinstance(step_index, int) and not isinstance(step_index, bool):
-            reply_id = "step-{}".format(step_index)
+            reply_id = "{}:step-{}".format(conversation_id, step_index)
         else:
             reply_id = hashlib.sha256(
                 json.dumps(entry, ensure_ascii=False, sort_keys=True).encode("utf-8")

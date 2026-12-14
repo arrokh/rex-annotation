@@ -112,13 +112,6 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   local source = scratch(lines)
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, source)
-  if on_back then
-    if target and target.render_markdown then
-      markdown.apply_rich(source, lines, target.render_markdown)
-    else
-      markdown.apply(source, lines)
-    end
-  end
   -- Keep help in an owned split: winbar truncates long detail titles and cannot reflow.
   vim.cmd("aboveleft 1new")
   local header_win = vim.api.nvim_get_current_win()
@@ -145,9 +138,15 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   vim.wo[win].number = true
   vim.wo[win].cursorline = true
   if on_back then
-    -- Keep conceallevel=0: Neovim counts concealed bytes toward soft-wrap width,
-    -- which causes lines with hidden Markdown link URLs to wrap far too early.
-    vim.wo[win].conceallevel = 0
+    local used_rich = false
+    if target and target.render_markdown then
+      used_rich = markdown.apply_rich(source, lines, target.render_markdown)
+    else
+      markdown.apply(source, lines)
+    end
+    if not used_rich then
+      vim.wo[win].conceallevel = 0
+    end
   end
   local ns = vim.api.nvim_create_namespace("rex-annotate")
   local draft = reply_drafts and reply_drafts.for_reply(reply_index)
@@ -847,7 +846,9 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     for row = 3, #lines do
       local reply = by_row[row]
       if reply then
-        summary_items[#summary_items + 1] = { row = row, key = seen.reply_key(reply), reply = reply }
+        local rkey = seen.reply_key(reply)
+        local skey = rkey and vim.fn.sha256(vim.json.encode({ agent_title or "", conversation or "", rkey })) or nil
+        summary_items[#summary_items + 1] = { row = row, key = skey, reply = reply }
       end
     end
     summary_job = summarizer_mod.start(summary_items, target.summary, {
@@ -901,10 +902,14 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     vim.bo[preview_buf].modifiable = true
     vim.api.nvim_buf_set_lines(preview_buf, 0, -1, false, reply_lines)
     vim.bo[preview_buf].modifiable = false
+    local used_rich = false
     if target and target.render_markdown then
-      markdown.apply_rich(preview_buf, reply_lines, target.render_markdown)
+      used_rich = markdown.apply_rich(preview_buf, reply_lines, target.render_markdown)
     else
       markdown.apply(preview_buf, reply_lines)
+    end
+    if not used_rich then
+      vim.wo[preview_win].conceallevel = 0
     end
     vim.wo[preview_win].winbar = " Reply preview (" .. statusline_text(relative_time(reply.timestamp)) .. ") %<· Enter to annotate"
     pcall(vim.api.nvim_win_set_cursor, preview_win, { 1, 0 })
@@ -932,7 +937,6 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     vim.wo[preview_win].number = false
     vim.wo[preview_win].relativenumber = false
     vim.wo[preview_win].cursorline = false
-    vim.wo[preview_win].conceallevel = 0
     vim.wo[preview_win].statusline = " "
     preview_row = nil
     vim.api.nvim_set_current_win(win)
@@ -1107,18 +1111,10 @@ function M.start(target)
       -- Pi uses its exact-session editor API; raw terminal paste still needs a readiness check.
       insert_requires_confirmation = pi_response == nil,
       copy = function(payload)
-        assert(target.clipboard ~= false, "Clipboard copy is unavailable from Rex on iPhone or iPad")
-        local ok, osc52 = pcall(require, "vim.ui.clipboard.osc52")
-        if ok and type(osc52) == "table" and type(osc52.copy) == "function" then
-          osc52.copy("+")(vim.split(payload, "\n", { plain = true }))
-          return
-        end
-        if vim.fn.executable("/usr/bin/pbcopy") == 1 then
-          local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
-          assert(result.code == 0, "Clipboard failed; draft kept")
-          return
-        end
-        error("Clipboard copy is unavailable on this host")
+        core.copy_clipboard(target, payload, {
+          unavailable_message = "Clipboard copy is unavailable from Rex on iPhone or iPad",
+          fail_message = "Clipboard failed; draft kept",
+        })
       end,
       insert = function(payload)
         local pi_insert = pi_response and function(value)

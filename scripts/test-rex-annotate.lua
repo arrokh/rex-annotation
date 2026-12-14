@@ -1528,7 +1528,7 @@ test("Visual y copies selected text to clipboard without creating an annotation"
   session:close(true)
 end)
 
-test("optional render-markdown.nvim activates when installed, keeps conceallevel=0, and falls back when disabled", function()
+test("optional render-markdown.nvim activates when installed, uses conceallevel=2, and falls back when disabled", function()
   vim.cmd("only")
   local md = dofile(root .. "annotate_markdown.lua")
   local buf = vim.api.nvim_create_buf(false, true)
@@ -1544,10 +1544,145 @@ test("optional render-markdown.nvim activates when installed, keeps conceallevel
   vim.wait(30)
   if used then
     eq("markdown", vim.bo[buf].filetype)
-    eq(0, vim.wo[0].conceallevel)
+    eq(2, vim.wo[0].conceallevel)
     assert(#vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, {}) > 0)
   end
   vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("narrow-window reply detail keeps wrapped table cells aligned, preserves long-link wrap, and keeps selection bytes", function()
+  vim.cmd("only")
+  local prev_cols, prev_lines = vim.o.columns, vim.o.lines
+  vim.o.columns = 112
+  vim.o.lines = 40
+  local ok, err = pcall(function()
+    local view = dofile(root .. "annotate_view.lua")
+    local long_url = "https://example.com/" .. string.rep("very-long-segment/", 8) .. "file.lua#L10-L20"
+    local row2 = "| 2 | Wait | **Start:** R01 R02 R03 R04 R05 R06 R07 R08 R09 R10 R11 R12 R13 R14 R15 R16 R17 R18 R19 R20 R21 R22 R23 R24 R25 R26 R27 R28 R29 R30 R31 R32 R33 R34 R35 R36 R37 R38 R39 R40 R41 R42 R43 R44 R45 R46 R47 R48 R49 R50 R51 R52 R53 R54 R55 R56 R57 R58 <br> `note` |"
+    local text = table.concat({
+      "Synthetic reply with [annotate_markdown.lua](" .. long_url .. ") and enough trailing prose to confirm soft wrapping uses the full window width cleanly.",
+      "",
+      "| Step | Action | Details |",
+      "| --- | --- | --- |",
+      "| 1 | Choose an item | Ready |",
+      row2,
+      "| 3 | Wait for the next response from the operator | Finished |",
+      "",
+      "End.",
+    }, "\n")
+    local session = view.open(text, { block_id = "b", render_markdown = true }, {}, "PI REPLY", function() return true end)
+    -- Place cursor off the link line and table so rendered concealment applies.
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.wait(80)
+    vim.cmd("redraw!")
+    if vim.wo[0].conceallevel >= 2 then
+      local details_col, r12_col, link_line_width
+      for r = 1, 24 do
+        local row_chars = {}
+        for c = 1, 112 do
+          row_chars[c] = vim.fn.nr2char(vim.fn.screenchar(r, c))
+        end
+        local s = table.concat(row_chars):gsub("%s+$", "")
+        if not link_line_width and s:find("Synthetic reply with", 1, true) then
+          link_line_width = vim.fn.strdisplaywidth(s)
+        end
+        local dc = s:find("Details", 1, true)
+        if dc then details_col = dc end
+        local rc = s:find("R12", 1, true)
+        if rc then r12_col = rc end
+      end
+      assert(details_col and r12_col, "Expected table header Details and continuation R12 on screen")
+      eq(details_col, r12_col)
+      assert(link_line_width and link_line_width >= 90,
+        "Expected long-link line to fill width instead of wrapping prematurely (got " .. tostring(link_line_width) .. ")")
+    end
+    -- Visual selection on the wrapped table row must still capture exact raw Markdown bytes.
+    vim.api.nvim_win_set_cursor(0, { 6, 0 })
+    vim.fn.feedkeys("V\r", "xt")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Keep cell aligned" })
+    vim.fn.feedkeys("\r", "xt")
+    eq(1, #session.draft.notes)
+    eq(row2 .. "\n", session.draft.notes[1].quote)
+    session:close(true)
+  end)
+  vim.o.columns, vim.o.lines = prev_cols, prev_lines
+  assert(ok, err)
+end)
+
+test("summary cache keys are scoped per conversation even when reply IDs repeat", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local cache_home = vim.fn.tempname()
+  local state_home = vim.fn.tempname()
+  local calls = 0
+  local function fake_system(_cmd, _opts, on_exit)
+    calls = calls + 1
+    local idx = calls
+    vim.schedule(function()
+      on_exit({ code = 0, stdout = string.format('"Summary from run %d"\n', idx) })
+    end)
+    return { kill = function() end }
+  end
+  local ok, err = pcall(function()
+    local target = { block_id = "b", summary = { cache_home = cache_home, system = fake_system, concurrency = 2 } }
+    local p1 = view.pick_replies({
+      { id = "step-2", timestamp = "2026-12-06T12:00:00Z", text = "First conversation reply" },
+    }, target, { quit = function() end }, "Antigravity", "conv-first", state_home)
+    vim.wait(200, function()
+      return vim.api.nvim_buf_get_lines(p1.picker, 2, 3, false)[1]:find("Summary from run 1", 1, true) ~= nil
+    end, 10)
+    assert(vim.api.nvim_buf_get_lines(p1.picker, 2, 3, false)[1]:find("Summary from run 1", 1, true))
+    eq(1, calls)
+    vim.fn.feedkeys("q", "xt")
+
+    -- Same reply ID ("step-2") in a different conversation must NOT reuse conv-first's cached summary.
+    local p2 = view.pick_replies({
+      { id = "step-2", timestamp = "2026-12-06T12:05:00Z", text = "Second conversation reply" },
+    }, target, { quit = function() end }, "Antigravity", "conv-second", state_home)
+    vim.wait(200, function()
+      return vim.api.nvim_buf_get_lines(p2.picker, 2, 3, false)[1]:find("Summary from run 2", 1, true) ~= nil
+    end, 10)
+    local line2 = vim.api.nvim_buf_get_lines(p2.picker, 2, 3, false)[1]
+    assert(line2:find("Summary from run 2", 1, true), "Expected fresh summary for second conversation, got: " .. line2)
+    eq(2, calls)
+    vim.fn.feedkeys("q", "xt")
+  end)
+  vim.fn.delete(cache_home, "rf")
+  vim.fn.delete(state_home, "rf")
+  assert(ok, err)
+end)
+
+test("copy_clipboard uses OSC52 for remote bookmarks and refuses remote pbcopy fallback", function()
+  local orig_osc52 = package.loaded["vim.ui.clipboard.osc52"]
+  local orig_preload = package.preload["vim.ui.clipboard.osc52"]
+  local orig_system = vim.system
+  local copied, pbcopy_called = nil, false
+  package.loaded["vim.ui.clipboard.osc52"] = {
+    copy = function()
+      return function(lines) copied = table.concat(lines, "\n") end
+    end,
+  }
+  vim.system = function(cmd, opts)
+    if cmd and cmd[1] == "/usr/bin/pbcopy" then pbcopy_called = true end
+    return orig_system(cmd, opts)
+  end
+  local ok, err = pcall(function()
+    core.copy_clipboard({ clipboard = true, remote = true }, "line 1\nline 2")
+    eq("line 1\nline 2", copied)
+    eq(false, pbcopy_called)
+
+    -- When OSC52 is unavailable on a remote host, fail closed rather than calling host pbcopy.
+    package.loaded["vim.ui.clipboard.osc52"] = nil
+    package.preload["vim.ui.clipboard.osc52"] = function() error("no osc52") end
+    local copy_ok, copy_err = pcall(core.copy_clipboard, { clipboard = true, remote = true }, "secret")
+    eq(false, copy_ok)
+    assert(tostring(copy_err):find("unavailable", 1, true))
+    eq(false, pbcopy_called)
+  end)
+  package.loaded["vim.ui.clipboard.osc52"] = orig_osc52
+  package.preload["vim.ui.clipboard.osc52"] = orig_preload
+  vim.system = orig_system
+  assert(ok, err)
 end)
 
 test("direct dofile registers actions and defaults while Amber init defers until setup(opts)", function()

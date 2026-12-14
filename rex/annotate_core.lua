@@ -387,4 +387,21 @@ function M.agent_request(target, original, request)
   return response
 end
 
+function M.copy_clipboard(target, payload, opts)
+  opts = opts or {}
+  assert(target and target.clipboard ~= false,
+    opts.unavailable_message or "Clipboard copy is unavailable on this client")
+  local ok, osc52 = pcall(require, "vim.ui.clipboard.osc52")
+  if ok and type(osc52) == "table" and type(osc52.copy) == "function" then
+    osc52.copy("+")(vim.split(payload, "\n", { plain = true }))
+    return
+  end
+  if not target.remote and vim.fn.executable("/usr/bin/pbcopy") == 1 then
+    local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
+    assert(result.code == 0, opts.fail_message or "Clipboard failed")
+    return
+  end
+  error("Clipboard copy is unavailable on this host")
+end
+
 return M

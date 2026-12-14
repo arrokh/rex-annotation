@@ -209,9 +209,11 @@ local function load_render_markdown(opts)
 
   local config = {
     file_types = { "markdown" },
-    -- Keep conceallevel=0 so Neovim's soft-wrap width stays consistent on lines with long links.
+    -- Use conceallevel=2 while rendered so render-markdown.nvim enables per-cell
+    -- pipe_table wrapping (`self.config.wrap and conceal.level > 1`); keep
+    -- concealcursor="" so cursor/Visual lines reveal raw Markdown bytes.
     win_options = {
-      conceallevel = { default = 0, rendered = 0 },
+      conceallevel = { default = 0, rendered = 2 },
       concealcursor = { default = "", rendered = "" },
     },
     link = { enabled = false },
