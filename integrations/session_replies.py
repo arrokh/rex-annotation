@@ -653,7 +653,8 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
     used_ids = set()
     last_prompt = None
     for order, entry in enumerate(entries):
-        if include_prompts and entry.get("type") == "user" and _claude_main_entry(entry) and not entry.get("isMeta"):
+        if (include_prompts and entry.get("type") == "user" and entry.get("uuid") in active_message_ids
+                and _claude_main_entry(entry) and not entry.get("isMeta")):
             msg = entry.get("message")
             if isinstance(msg, dict) and msg.get("role") == "user" and not msg.get("isMeta"):
                 content = msg.get("content")

@@ -1552,11 +1552,11 @@ end)
 
 test("narrow-window reply detail keeps wrapped table cells aligned, preserves long-link wrap, and keeps selection bytes", function()
   vim.cmd("only")
-  local prev_cols, prev_lines = vim.o.columns, vim.o.lines
-  vim.o.columns = 112
-  vim.o.lines = 40
-  local ok, err = pcall(function()
-    local view = dofile(root .. "annotate_view.lua")
+  -- screenchar() needs an actual screen grid, not the suite's headless -l process.
+  local child = vim.fn.jobstart({ vim.v.progpath, "--embed", "--noplugin", "-u", "NONE", "-i", "NONE", "-n" }, { rpc = true })
+  local function check_grid()
+    local function eq(expected, actual) assert(vim.deep_equal(expected, actual), vim.inspect(actual)) end
+    local view = dofile(vim.fn.getcwd() .. "/rex/annotate_view.lua")
     local long_url = "https://example.com/" .. string.rep("very-long-segment/", 8) .. "file.lua#L10-L20"
     local row2 = "| 2 | Wait | **Start:** R01 R02 R03 R04 R05 R06 R07 R08 R09 R10 R11 R12 R13 R14 R15 R16 R17 R18 R19 R20 R21 R22 R23 R24 R25 R26 R27 R28 R29 R30 R31 R32 R33 R34 R35 R36 R37 R38 R39 R40 R41 R42 R43 R44 R45 R46 R47 R48 R49 R50 R51 R52 R53 R54 R55 R56 R57 R58 <br> `note` |"
     local text = table.concat({
@@ -1575,8 +1575,11 @@ test("narrow-window reply detail keeps wrapped table cells aligned, preserves lo
     vim.api.nvim_win_set_cursor(0, { 2, 0 })
     vim.wait(80)
     vim.cmd("redraw!")
-    if vim.wo[0].conceallevel >= 2 then
-      local details_col, r12_col, link_line_width
+    -- Rich mode sets the source filetype; the fallback decorates plain text.
+    -- Do not use the option under test to decide whether to assert on it.
+    if vim.bo[session.source].filetype == "markdown" then
+      eq(2, vim.wo[0].conceallevel)
+      local details_col, continuation_col, link_line_width
       for r = 1, 24 do
         local row_chars = {}
         for c = 1, 112 do
@@ -1587,12 +1590,14 @@ test("narrow-window reply detail keeps wrapped table cells aligned, preserves lo
           link_line_width = vim.fn.strdisplaywidth(s)
         end
         local dc = s:find("Details", 1, true)
-        if dc then details_col = dc end
-        local rc = s:find("R12", 1, true)
-        if rc then r12_col = rc end
+        if dc then details_col = vim.fn.strdisplaywidth(s:sub(1, dc - 1)) + 1 end
+        local rc = s:find("R%d%d")
+        if rc and not continuation_col and not s:find("R01", 1, true) then
+          continuation_col = vim.fn.strdisplaywidth(s:sub(1, rc - 1)) + 1
+        end
       end
-      assert(details_col and r12_col, "Expected table header Details and continuation R12 on screen")
-      eq(details_col, r12_col)
+      assert(details_col and continuation_col, "Expected table header and a wrapped continuation on screen")
+      eq(details_col, continuation_col)
       assert(link_line_width and link_line_width >= 90,
         "Expected long-link line to fill width instead of wrapping prematurely (got " .. tostring(link_line_width) .. ")")
     end
@@ -1604,8 +1609,12 @@ test("narrow-window reply detail keeps wrapped table cells aligned, preserves lo
     eq(1, #session.draft.notes)
     eq(row2 .. "\n", session.draft.notes[1].quote)
     session:close(true)
+  end
+  local ok, err = pcall(function()
+    vim.rpcrequest(child, "nvim_ui_attach", 112, 40, { rgb = true })
+    vim.rpcrequest(child, "nvim_exec_lua", "assert(loadstring(...))()", { string.dump(check_grid) })
   end)
-  vim.o.columns, vim.o.lines = prev_cols, prev_lines
+  vim.fn.jobstop(child)
   assert(ok, err)
 end)
 

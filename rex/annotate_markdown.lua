@@ -242,6 +242,16 @@ function M.apply_rich(buf, lines, opts)
     return false
   end
   vim.bo[buf].filetype = "markdown"
+  -- This overlay owns its Neovim process. Keep inline Markdown visible: the
+  -- stock highlights query conceals link destinations, but soft wrapping still
+  -- reserves screen rows for their bytes. Block/table rendering stays enabled.
+  vim.treesitter.query.set("markdown_inline", "highlights", [[
+    (link_text) @markup.link.label
+    (link_destination) @markup.link.url
+    (code_span) @markup.raw
+    (emphasis) @markup.italic
+    (strong_emphasis) @markup.strong
+  ]])
   local ts_ok = pcall(vim.treesitter.start, buf, "markdown")
   if not ts_ok then
     M.apply(buf, lines)
