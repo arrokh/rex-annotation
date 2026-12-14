@@ -181,6 +181,76 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue(actual)
                 self.assertTrue(all(row["text"].strip() for row in actual))
 
+    def test_codex_daemon_recovery_refuses_multiple_rollouts_for_same_cwd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state"
+            sessions = Path(directory) / "sessions/2026/01/02"
+            sessions.mkdir(parents=True)
+            first = sessions / "rollout-2026-01-02T03-04-05-11111111-1111-4111-8111-111111111111.jsonl"
+            second = sessions / "rollout-2026-01-02T03-04-06-22222222-2222-4222-8222-222222222222.jsonl"
+            fixture = (ROOT / "integrations/tests/fixtures/codex_session.jsonl").read_text()
+            first.write_text(fixture)
+            second.write_text(fixture.replace("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"))
+            start = replies._process_start_identity(os.getpid())
+            process = {"last_exit": None, "foreground": {"pid": os.getpid(), "path": "/opt/codex", "cwd": directory}}
+            process_info = native_scope.ProcessInfo(os.getpid(), 1, os.geteuid(), start, "/opt/codex")
+            with mock.patch.dict(os.environ, {"REX_ANNOTATION_STATE_DIR": str(state)}), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info), \
+                 mock.patch.object(native_scope, "_open_codex_rollouts", return_value=[]), \
+                 mock.patch.object(native_scope, "_open_codex_daemon_rollouts", return_value=[str(first), str(second)]):
+                with self.assertRaisesRegex(replies.ReplyError, "multiple Codex rollouts.*refusing to guess"):
+                    replies._recover_codex_binding(os.getpid(), "owned-session", "owned-block")
+                self.assertFalse(list((state / "rex-annotation/reply-bindings").glob("*.json")))
+            with mock.patch.dict(os.environ, {"REX_ANNOTATION_STATE_DIR": str(state)}), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info), \
+                 mock.patch.object(native_scope, "_open_codex_rollouts", return_value=[]), \
+                 mock.patch.object(native_scope, "_open_codex_daemon_rollouts", return_value=[str(first.resolve())]):
+                _, record = replies._recover_codex_binding(os.getpid(), "owned-session", "owned-block")
+                self.assertEqual(record["conversation_id"], "11111111-1111-4111-8111-111111111111")
+
+    def test_agy_recovery_refuses_ambiguous_candidates_and_missing_presence_transcript(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state"
+            first_id = "11111111-1111-4111-8111-111111111111"
+            second_id = "22222222-2222-4222-8222-222222222222"
+            first = Path(directory) / "t1.jsonl"
+            second = Path(directory) / "t2.jsonl"
+            sample = json.dumps({"type": "PLANNER_RESPONSE", "text": "Ready", "timestamp": "2026-01-02T03:04:05Z"}) + "\n"
+            first.write_text(sample)
+            second.write_text(sample)
+            start = replies._process_start_identity(os.getpid())
+            process = {"last_exit": None, "foreground": {"pid": os.getpid(), "path": "/opt/agy", "argv0": "agy"}}
+            process_info = native_scope.ProcessInfo(os.getpid(), 1, os.geteuid(), start, "/opt/agy")
+            for found in (
+                {"presence": [(first_id, str(first)), (second_id, str(second))], "db": [], "brain": []},
+                {"presence": [], "db": [], "brain": [(first_id, str(first)), (second_id, str(second))]},
+            ):
+                with mock.patch.dict(os.environ, {"REX_ANNOTATION_STATE_DIR": str(state)}), \
+                     mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                     mock.patch.object(native_scope, "_process_info", return_value=process_info), \
+                     mock.patch.object(native_scope, "_open_agy_conversations", return_value=found):
+                    with self.assertRaisesRegex(replies.ReplyError, "multiple Antigravity conversations.*refusing to guess"):
+                        replies._recover_agy_binding(os.getpid(), "owned-session", "owned-block")
+                    self.assertFalse(list((state / "rex-annotation/reply-bindings").glob("*.json")))
+            # A presence lock without a transcript yet must fail closed rather than bind a stale brain dir.
+            with mock.patch.dict(os.environ, {"REX_ANNOTATION_STATE_DIR": str(state)}), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info), \
+                 mock.patch.object(native_scope, "_open_agy_conversations",
+                                   return_value={"presence": [(first_id, None)], "db": [], "brain": []}):
+                with self.assertRaisesRegex(replies.ReplyError, "no Antigravity transcript is open"):
+                    replies._recover_agy_binding(os.getpid(), "owned-session", "owned-block")
+            # A single unambiguous presence candidate succeeds.
+            with mock.patch.dict(os.environ, {"REX_ANNOTATION_STATE_DIR": str(state)}), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info), \
+                 mock.patch.object(native_scope, "_open_agy_conversations",
+                                   return_value={"presence": [(first_id, str(first.resolve()))], "db": [], "brain": []}):
+                _, record = replies._recover_agy_binding(os.getpid(), "owned-session", "owned-block")
+                self.assertEqual(record["conversation_id"], first_id)
+
 
 if __name__ == "__main__":
     unittest.main()

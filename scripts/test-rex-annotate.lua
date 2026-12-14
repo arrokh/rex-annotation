@@ -265,7 +265,7 @@ test("notes across replies survive Back and preview and insert as one draft", fu
   vim.fn.confirm = original_confirm
   assert(not ok and tostring(err):find("Annotations kept open", 1, true))
 
-  local payload = "# Terminal annotations\n\n## Reply 1\n\n> newest\n\nFeedback: first"
+  local payload = "Feedback on your previous replies:\n\n## Reply 1\n\n> newest\n\nFeedback: first"
     .. "\n\n## Reply 2\n\n> older\n\nFeedback: edited"
   local cursor = vim.api.nvim_win_get_cursor(0)
   vim.fn.feedkeys("p", "xt")
@@ -487,12 +487,14 @@ test("Markdown reply decorates inline links, code, and tables without changing q
     local details = mark[4]
     if mark[2] == 0 then
       styles[details.hl_group] = true
-      if details.conceal ~= nil then hidden = hidden + 1 end
+      if details.hl_group == "Comment" then hidden = hidden + 1 end
     elseif details.virt_text_pos == "inline" then aligned = true end
   end
-  assert(styles.RexMarkdownLink and styles.RexMarkdownHeading and styles.RexMarkdownInlineCode)
+  assert(styles.RexMarkdownLink and styles.RexMarkdownBold and styles.RexMarkdownInlineCode)
   assert(hidden >= 6 and aligned)
-  eq(2, vim.wo.conceallevel)
+  eq(0, vim.wo.conceallevel)
+  eq(true, vim.wo.linebreak)
+  eq(true, vim.wo.breakindent)
   vim.fn.feedkeys("ggV" .. vim.keycode("<CR><C-y>"), "xt")
   assert(session:payload():find(first, 1, true))
   eq(snapshot, table.concat(vim.api.nvim_buf_get_lines(session.source, 0, -1, false), "\n"))
@@ -618,6 +620,7 @@ test("note colors pair each quote and label, update on edit, and leave Visual al
     end
   end
   vim.o.background = original
+  vim.api.nvim_exec_autocmds("OptionSet", { pattern = "background" })
   vim.fn.feedkeys("gg0" .. vim.keycode("<C-e>") .. vim.keycode("<C-n>"), "xt")
   eq({ "RexAnnotationNo", "RexAnnotationNo", "RexAnnotationComment" }, groups())
   eq(visual, vim.api.nvim_get_hl(0, { name = "Visual", link = false }))
@@ -944,9 +947,13 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
     exec = function() return { ok = true } end,
     call = function(method, args)
       if method == "session.describe_block" then return { block = { block_id = "block:source",
-        creator_name = "com.superlogical.terminal", window_id = "window:source", host_id = host } } end
+        creator_name = "com.superlogical.terminal", window_id = "window:source", host_id = host,
+        owner = "client:remote-owner" } } end
       if method == "server.status" then return { host_id = "host:local" } end
-      if method == "client.inspect" then return { client = client } end
+      if method == "client.inspect" then
+        if args.client_id == "client:home-only" then return nil, "client client:home-only not found" end
+        return { client = client }
+      end
       if method == "session.list_blocks" then return { blocks = {} } end
       if method == "session.view" and client.info.platform == "ios" then
         return { active_window_id = active_ios and "window:notes" or "window:source",
@@ -963,7 +970,7 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   }
   local xdg_config_home = vim.env.XDG_CONFIG_HOME
   vim.env.XDG_CONFIG_HOME = vim.fn.getcwd()
-  dofile(root .. "annotate.lua")
+  dofile(root .. "annotate.lua").setup()
   eq("annotate_open", bindings["ctrl+s>o"])
   eq("bookmarks_open", bindings["ctrl+s>b"])
   eq(nil, bindings["ctrl+s>p"])
@@ -983,7 +990,7 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   action.run({ session_id = "session:test", block_id = "block:source", client_id = "client:local" }, {})
   eq("window:source", created.window_id)
   eq("session:test", created.session_id)
-  bounds_eq({ 0.25, 0.05, 0.5, 0.9 }, created.bounds)
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, created.bounds)
   local options = created.layout.block.options
   eq("none", options.shell)
   eq(false, options.login)
@@ -994,6 +1001,14 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   assert(command_text:find("block:source", 1, true))
   eq(true, encoded.clipboard)
   eq({}, queued)
+  -- Remote macOS over Tailscale where ctx.client_id belongs to home server, falling back to source.owner.
+  local remote_context = { session_id = "session:remote", block_id = "block:source", client_id = "client:home-only", server = "BiancoBox" }
+  client = { info = { platform = "macos" }, principal = { transport = "tailscale", kind = "tailscale" } }
+  action.run(remote_context, {})
+  eq("session:remote", created.session_id)
+  eq(true, encoded.remote)
+  eq(true, encoded.clipboard)
+  assert(table.concat(created.layout.block.options.command, "\n"):find("~/.cache/rex-annotation/rex/annotate_view.lua", 1, true))
   local ios_context = { session_id = "session:test", block_id = "block:source", client_id = "client:ipad" }
   client = { info = { platform = "ios" }, principal = { transport = "tailscale", kind = "tailscale" } }
   action.run(ios_context, {})
@@ -1214,13 +1229,15 @@ test("overlay is centered at half the Rex window width regardless of the source"
     } } },
   } }
   local bounds = core.overlay_bounds({ windows = { { window_id = "unrelated" }, window } }, target)
-  for i, expected in ipairs({ 0.25, 0.1625, 0.5, 0.675 }) do assert(math.abs(bounds[i] - expected) < 1e-10) end
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, bounds)
   window.layers = { { kind = "floating", bounds = { 0.2, 0.1, 0.45, 0.6 },
     layout = { block_id = "target", rect = { 0.2, 0.1, 0.45, 0.6 } } } }
   bounds = core.overlay_bounds({ windows = { window } }, target)
-  for i, expected in ipairs({ 0.25, 0.23, 0.5, 0.54 }) do assert(math.abs(bounds[i] - expected) < 1e-10) end
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, bounds)
+  bounds_eq({ 0.2, 0.1, 0.6, 0.8 }, core.overlay_bounds({ windows = { window } }, target, { width = 0.6, height = 0.8 }))
+  bounds_eq({ 0.1, 0.1, 0.8, 0.8 }, core.overlay_bounds({ windows = { window } }, target, { 0.1, 0.1, 0.8, 0.8 }))
   window.zoomed_block_id = "target"
-  bounds_eq({ 0.25, 0.05, 0.5, 0.9 }, core.overlay_bounds({ windows = { window } }, target))
+  bounds_eq({ 0.25, 0.15, 0.5, 0.7 }, core.overlay_bounds({ windows = { window } }, target))
   eq(false, pcall(core.overlay_bounds, { windows = {} }, target))
 end)
 
@@ -1293,6 +1310,406 @@ test("startup failure displays multiline actionable errors without a scratch-buf
   local quit = vim.fn.maparg("q", "n", false, true)
   eq(1, quit.buffer)
   assert(type(quit.callback) == "function")
+end)
+
+test("Antigravity agy process is recognized and single-reply drafts omit Terminal annotations header", function()
+  local identity = core.identity({ foreground = { pid = 99, path = "/Users/mike/.local/bin/agy", argv0 = "agy" } })
+  eq("Antigravity", identity and identity.agent)
+  local unlinked = core.identity({ foreground = { pid = 99, name = "agy", argv0 = "/Users/mike/.local/bin/agy" } })
+  eq("Antigravity", unlinked and unlinked.agent)
+  local upgraded = core.identity({ foreground = { pid = 99, path = "/Users/mike/.local/bin/agy.1796892061610026000.old" } })
+  eq("Antigravity", upgraded and upgraded.agent)
+  local drafts = core.reply_drafts("b", 2)
+  drafts.for_reply(1):add("Drop old table", "Keep it")
+  eq("> Drop old table\n\nFeedback: Keep it", drafts.format())
+  local custom = core.reply_drafts("b", 2, "## Notes")
+  custom.for_reply(1):add("Drop old table", "Keep it")
+  eq("## Notes\n\n> Drop old table\n\nFeedback: Keep it", custom.format())
+end)
+
+test("reply picker shows a live preview split that follows cursor movement and closes cleanly", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local quits = 0
+  local picker = view.pick_replies({
+    { timestamp = "2026-12-06T12:00:00Z", text = "## Older\nBody of older reply" },
+    { timestamp = "2026-12-06T13:00:00Z", text = "## Newest\nBody of newest reply" },
+  }, { block_id = "b" }, { quit = function() quits = quits + 1 end }, "Antigravity")
+  local wins = vim.api.nvim_tabpage_list_wins(0)
+  eq(2, #wins)
+  local preview_buf = vim.api.nvim_win_get_buf(wins[2])
+  eq({ "## Newest", "Body of newest reply" }, vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false))
+  vim.fn.feedkeys("j", "xt")
+  vim.cmd("doautocmd CursorMoved")
+  eq({ "## Older", "Body of older reply" }, vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false))
+  local session = picker.select(3)
+  eq(2, #vim.api.nvim_tabpage_list_wins(0)) -- header + reply view, preview split closed
+  assert(session:close(false, true))
+  eq(2, #vim.api.nvim_tabpage_list_wins(0)) -- picker + reopened preview split
+  vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
+  eq(1, quits)
+  eq(1, #vim.api.nvim_tabpage_list_wins(0))
+end)
+
+test("picker updates reply rows asynchronously from summarizer, caches to disk, and preserves extmarks", function()
+  vim.cmd("only")
+  local summary = dofile(root .. "annotate_summary.lua")
+  eq("Refactored plugin for Amber", summary.clean_summary('  - Summary: "Refactored plugin for Amber"\nSecond line ignored'))
+  eq(nil, summary.clean_summary("   \n  "))
+
+  local view = dofile(root .. "annotate_view.lua")
+  local cache_home = vim.fn.tempname()
+  local state_home = vim.fn.tempname()
+  local calls = {}
+  local pending_callbacks = {}
+  local fake_system = function(cmd, opts, on_exit)
+    calls[#calls + 1] = { cmd = cmd, stdin = opts.stdin }
+    pending_callbacks[#pending_callbacks + 1] = on_exit
+    return { kill = function() end }
+  end
+  local replies = {
+    { id = "r1", timestamp = "2026-12-06T12:00:00Z", text = "## 1. Summary\nInstalled rex-annotation via Homebrew." },
+    { id = "r2", timestamp = "2026-12-06T13:00:00Z", text = "## 1. Summary\nAdded Antigravity harness support and live preview." },
+  }
+  local picker = view.pick_replies(replies, {
+    block_id = "b",
+    summary = { cache_home = cache_home, system = fake_system, concurrency = 2 },
+  }, { quit = function() end }, "Antigravity", "conv-summary-test", state_home)
+
+  -- Frame 0 shows raw excerpts while 2 async jobs are pending.
+  local lines_before = vim.api.nvim_buf_get_lines(picker.picker, 0, -1, false)
+  assert(lines_before[3]:find("## 1. Summary", 1, true), lines_before[3])
+  eq(2, #calls)
+
+  -- Complete job 1 (newest reply, row 3) with a summary and job 2 (older reply, row 4) with a failure.
+  pending_callbacks[1]({ code = 0, stdout = '"Added Antigravity support and live picker preview"\n' })
+  pending_callbacks[2]({ code = 1, stdout = "" })
+  vim.wait(200, function()
+    return vim.api.nvim_buf_get_lines(picker.picker, 2, 3, false)[1]:find("Added Antigravity support", 1, true) ~= nil
+  end, 10)
+
+  local lines_after = vim.api.nvim_buf_get_lines(picker.picker, 0, -1, false)
+  assert(lines_after[3]:find("Added Antigravity support and live picker preview", 1, true), lines_after[3])
+  -- Failed job keeps raw excerpt untouched.
+  assert(lines_after[4]:find("## 1. Summary", 1, true), lines_after[4])
+  vim.fn.feedkeys("q", "xt")
+
+  -- Second open hits disk cache for r2 immediately (only r1 needs a fresh call).
+  calls = {}
+  pending_callbacks = {}
+  local picker2 = view.pick_replies(replies, {
+    block_id = "b",
+    summary = { cache_home = cache_home, system = fake_system, concurrency = 2 },
+  }, { quit = function() end }, "Antigravity", "conv-summary-test", state_home)
+  local cached_lines = vim.api.nvim_buf_get_lines(picker2.picker, 0, -1, false)
+  assert(cached_lines[3]:find("Added Antigravity support and live picker preview", 1, true), cached_lines[3])
+  eq(1, #calls)
+  vim.fn.feedkeys("q", "xt")
+  vim.fn.delete(cache_home, "rf")
+  vim.fn.delete(state_home, "rf")
+end)
+
+test("bundled theme applies dark and light palettes without external plugins", function()
+  local theme = dofile(root .. "annotate_theme.lua")
+  theme.apply("dark")
+  eq(true, vim.o.termguicolors)
+  local dark_normal = vim.api.nvim_get_hl(0, { name = "Normal" })
+  local dark_heading = vim.api.nvim_get_hl(0, { name = "RexMarkdownHeading" })
+  eq(0x161922, dark_normal.bg)
+  eq(0x7aa2f7, dark_heading.fg)
+  eq(true, dark_heading.bold)
+  theme.apply("light")
+  local light_normal = vim.api.nvim_get_hl(0, { name = "Normal" })
+  eq(0xf8f9fc, light_normal.bg)
+  theme.apply("dark")
+end)
+
+test("Markdown heading jumps navigate ATX headings, skip fenced code comments, and work in Visual mode", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local doc = table.concat({
+    "Intro",
+    "## First",
+    "```python",
+    "# comment inside fence",
+    "```",
+    "### Second",
+    "body",
+    "## Third",
+    "tail",
+  }, "\n")
+  local session = view.open(doc, { block_id = "b" }, {}, "Antigravity REPLY", function() return true end)
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.fn.feedkeys("]]", "xt")
+  eq(2, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys("]]", "xt")
+  eq(6, vim.api.nvim_win_get_cursor(0)[1]) -- skipped line 4 inside fenced code
+  vim.fn.feedkeys("]h", "xt")
+  eq(8, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys("]]", "xt")
+  eq(2, vim.api.nvim_win_get_cursor(0)[1]) -- wrapped cleanly to first heading
+  vim.fn.feedkeys("[[", "xt")
+  eq(8, vim.api.nvim_win_get_cursor(0)[1]) -- wrapped cleanly to last heading
+  vim.fn.feedkeys("2[h", "xt")
+  eq(2, vim.api.nvim_win_get_cursor(0)[1]) -- count=2 jumps back 2 headings
+  -- Visual mode extends to next heading and clamps to EOF without wrapping backward.
+  vim.api.nvim_win_set_cursor(0, { 6, 0 })
+  vim.fn.feedkeys("V]]", "xt")
+  eq(8, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys("]]", "xt")
+  eq(9, vim.api.nvim_win_get_cursor(0)[1])
+  vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
+  session:close(true)
+end)
+
+test("general comments, file:// quote cleanup, prompt-aware summarizer, and picker preview scrolling", function()
+  vim.cmd("only")
+  -- 1. file:// URLs stripped in reply quotes while https:// links stay intact.
+  local drafts = core.reply_drafts("b", 1)
+  local d = drafts.for_reply(1)
+  d:add("Updated [config.jsonnet](file:///Users/mike/foo/config.jsonnet) and [docs](https://example.com/)", "Looks good")
+  d:add_general("Proceed with Option B after those changes.")
+  eq("> Updated config.jsonnet and [docs](https://example.com/)\n\nFeedback: Looks good\n\nProceed with Option B after those changes.",
+    drafts.format())
+
+  -- 2. General comment via `c` in reply view + visible in `m` manager without range errors.
+  local view = dofile(root .. "annotate_view.lua")
+  local session = view.open("Line one\nLine two", { block_id = "b" }, {}, "Antigravity REPLY", function() return true end)
+  vim.fn.feedkeys("cOverall looks great" .. vim.keycode("<CR>"), "xt")
+  eq(1, #session.draft.notes)
+  eq(true, session.draft.notes[1].general)
+  assert(session:payload():find("Overall looks great", 1, true))
+  vim.fn.feedkeys("m", "xt")
+  eq({ "[1] General  Overall looks great" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  vim.fn.feedkeys("q", "xt")
+  session:close(true)
+
+  -- 3. Prompt-aware summarizer input includes User request context.
+  local summary = dofile(root .. "annotate_summary.lua")
+  local prepared = summary.prepare_prompt({ prompt = "Fix the wrapping bug", text = "Enabled linebreak and breakindent." })
+  assert(prepared:find("User request: Fix the wrapping bug", 1, true), prepared)
+  assert(prepared:find("Assistant reply:\nEnabled linebreak", 1, true), prepared)
+
+  -- 4. Picker Ctrl+D / Ctrl+U scrolls live preview split without moving picker cursor.
+  vim.cmd("only")
+  local long_lines = {}
+  for i = 1, 60 do long_lines[i] = "Line " .. i end
+  local picker = view.pick_replies({
+    { timestamp = "2026-12-06T13:00:00Z", text = table.concat(long_lines, "\n") },
+  }, { block_id = "b" }, { quit = function() end }, "Antigravity")
+  local wins = vim.api.nvim_tabpage_list_wins(0)
+  eq(2, #wins)
+  local preview_win = wins[2]
+  local top_before = vim.api.nvim_win_call(preview_win, function() return vim.fn.line("w0") end)
+  vim.fn.feedkeys(vim.keycode("<C-d>"), "xt")
+  local top_after = vim.api.nvim_win_call(preview_win, function() return vim.fn.line("w0") end)
+  assert(top_after > top_before, "expected Ctrl+D to scroll preview window")
+  vim.fn.feedkeys(vim.keycode("<C-u>"), "xt")
+  local top_back = vim.api.nvim_win_call(preview_win, function() return vim.fn.line("w0") end)
+  eq(top_before, top_back)
+  vim.fn.feedkeys(vim.keycode("<Esc>"), "xt")
+end)
+
+test("Visual y copies selected text to clipboard without creating an annotation", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local copied
+  local session = view.open("first line\nsecond line\nthird line", { block_id = "b" }, {
+    copy = function(value) copied = value end,
+  })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.fn.feedkeys("v4ly", "xt")
+  eq("first", copied)
+  eq(0, #session.draft.notes)
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  vim.fn.feedkeys("Vjy", "xt")
+  eq("second line\nthird line", copied)
+  eq(0, #session.draft.notes)
+  session:close(true)
+end)
+
+test("optional render-markdown.nvim activates when installed, uses conceallevel=2, and falls back when disabled", function()
+  vim.cmd("only")
+  local md = dofile(root .. "annotate_markdown.lua")
+  local buf = vim.api.nvim_create_buf(false, true)
+  local lines = { "## Heading", "- item", "", "```lua", "local x = 1", "```" }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_win_set_buf(0, buf)
+  -- Disabled explicitly falls back to built-in highlighter.
+  eq(false, md.apply_rich(buf, lines, false))
+  local fallback_ns = vim.api.nvim_get_namespaces()["rex-annotate-markdown"]
+  assert(#vim.api.nvim_buf_get_extmarks(buf, fallback_ns, 0, -1, {}) > 0)
+  -- Enabled uses render-markdown.nvim when locally installed (or cleanly falls back on hosts without it).
+  local used = md.apply_rich(buf, lines, true)
+  vim.wait(30)
+  if used then
+    eq("markdown", vim.bo[buf].filetype)
+    eq(2, vim.wo[0].conceallevel)
+    assert(#vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, {}) > 0)
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+test("narrow-window reply detail keeps wrapped table cells aligned, preserves long-link wrap, and keeps selection bytes", function()
+  vim.cmd("only")
+  local prev_cols, prev_lines = vim.o.columns, vim.o.lines
+  vim.o.columns = 112
+  vim.o.lines = 40
+  local ok, err = pcall(function()
+    local view = dofile(root .. "annotate_view.lua")
+    local long_url = "https://example.com/" .. string.rep("very-long-segment/", 8) .. "file.lua#L10-L20"
+    local row2 = "| 2 | Wait | **Start:** R01 R02 R03 R04 R05 R06 R07 R08 R09 R10 R11 R12 R13 R14 R15 R16 R17 R18 R19 R20 R21 R22 R23 R24 R25 R26 R27 R28 R29 R30 R31 R32 R33 R34 R35 R36 R37 R38 R39 R40 R41 R42 R43 R44 R45 R46 R47 R48 R49 R50 R51 R52 R53 R54 R55 R56 R57 R58 <br> `note` |"
+    local text = table.concat({
+      "Synthetic reply with [annotate_markdown.lua](" .. long_url .. ") and enough trailing prose to confirm soft wrapping uses the full window width cleanly.",
+      "",
+      "| Step | Action | Details |",
+      "| --- | --- | --- |",
+      "| 1 | Choose an item | Ready |",
+      row2,
+      "| 3 | Wait for the next response from the operator | Finished |",
+      "",
+      "End.",
+    }, "\n")
+    local session = view.open(text, { block_id = "b", render_markdown = true }, {}, "PI REPLY", function() return true end)
+    -- Place cursor off the link line and table so rendered concealment applies.
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.wait(80)
+    vim.cmd("redraw!")
+    if vim.wo[0].conceallevel >= 2 then
+      local details_col, r12_col, link_line_width
+      for r = 1, 24 do
+        local row_chars = {}
+        for c = 1, 112 do
+          row_chars[c] = vim.fn.nr2char(vim.fn.screenchar(r, c))
+        end
+        local s = table.concat(row_chars):gsub("%s+$", "")
+        if not link_line_width and s:find("Synthetic reply with", 1, true) then
+          link_line_width = vim.fn.strdisplaywidth(s)
+        end
+        local dc = s:find("Details", 1, true)
+        if dc then details_col = dc end
+        local rc = s:find("R12", 1, true)
+        if rc then r12_col = rc end
+      end
+      assert(details_col and r12_col, "Expected table header Details and continuation R12 on screen")
+      eq(details_col, r12_col)
+      assert(link_line_width and link_line_width >= 90,
+        "Expected long-link line to fill width instead of wrapping prematurely (got " .. tostring(link_line_width) .. ")")
+    end
+    -- Visual selection on the wrapped table row must still capture exact raw Markdown bytes.
+    vim.api.nvim_win_set_cursor(0, { 6, 0 })
+    vim.fn.feedkeys("V\r", "xt")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Keep cell aligned" })
+    vim.fn.feedkeys("\r", "xt")
+    eq(1, #session.draft.notes)
+    eq(row2 .. "\n", session.draft.notes[1].quote)
+    session:close(true)
+  end)
+  vim.o.columns, vim.o.lines = prev_cols, prev_lines
+  assert(ok, err)
+end)
+
+test("summary cache keys are scoped per conversation even when reply IDs repeat", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local cache_home = vim.fn.tempname()
+  local state_home = vim.fn.tempname()
+  local calls = 0
+  local function fake_system(_cmd, _opts, on_exit)
+    calls = calls + 1
+    local idx = calls
+    vim.schedule(function()
+      on_exit({ code = 0, stdout = string.format('"Summary from run %d"\n', idx) })
+    end)
+    return { kill = function() end }
+  end
+  local ok, err = pcall(function()
+    local target = { block_id = "b", summary = { cache_home = cache_home, system = fake_system, concurrency = 2 } }
+    local p1 = view.pick_replies({
+      { id = "step-2", timestamp = "2026-12-06T12:00:00Z", text = "First conversation reply" },
+    }, target, { quit = function() end }, "Antigravity", "conv-first", state_home)
+    vim.wait(200, function()
+      return vim.api.nvim_buf_get_lines(p1.picker, 2, 3, false)[1]:find("Summary from run 1", 1, true) ~= nil
+    end, 10)
+    assert(vim.api.nvim_buf_get_lines(p1.picker, 2, 3, false)[1]:find("Summary from run 1", 1, true))
+    eq(1, calls)
+    vim.fn.feedkeys("q", "xt")
+
+    -- Same reply ID ("step-2") in a different conversation must NOT reuse conv-first's cached summary.
+    local p2 = view.pick_replies({
+      { id = "step-2", timestamp = "2026-12-06T12:05:00Z", text = "Second conversation reply" },
+    }, target, { quit = function() end }, "Antigravity", "conv-second", state_home)
+    vim.wait(200, function()
+      return vim.api.nvim_buf_get_lines(p2.picker, 2, 3, false)[1]:find("Summary from run 2", 1, true) ~= nil
+    end, 10)
+    local line2 = vim.api.nvim_buf_get_lines(p2.picker, 2, 3, false)[1]
+    assert(line2:find("Summary from run 2", 1, true), "Expected fresh summary for second conversation, got: " .. line2)
+    eq(2, calls)
+    vim.fn.feedkeys("q", "xt")
+  end)
+  vim.fn.delete(cache_home, "rf")
+  vim.fn.delete(state_home, "rf")
+  assert(ok, err)
+end)
+
+test("copy_clipboard uses OSC52 for remote bookmarks and refuses remote pbcopy fallback", function()
+  local orig_osc52 = package.loaded["vim.ui.clipboard.osc52"]
+  local orig_preload = package.preload["vim.ui.clipboard.osc52"]
+  local orig_system = vim.system
+  local copied, pbcopy_called = nil, false
+  package.loaded["vim.ui.clipboard.osc52"] = {
+    copy = function()
+      return function(lines) copied = table.concat(lines, "\n") end
+    end,
+  }
+  vim.system = function(cmd, opts)
+    if cmd and cmd[1] == "/usr/bin/pbcopy" then pbcopy_called = true end
+    return orig_system(cmd, opts)
+  end
+  local ok, err = pcall(function()
+    core.copy_clipboard({ clipboard = true, remote = true }, "line 1\nline 2")
+    eq("line 1\nline 2", copied)
+    eq(false, pbcopy_called)
+
+    -- When OSC52 is unavailable on a remote host, fail closed rather than calling host pbcopy.
+    package.loaded["vim.ui.clipboard.osc52"] = nil
+    package.preload["vim.ui.clipboard.osc52"] = function() error("no osc52") end
+    local copy_ok, copy_err = pcall(core.copy_clipboard, { clipboard = true, remote = true }, "secret")
+    eq(false, copy_ok)
+    assert(tostring(copy_err):find("unavailable", 1, true))
+    eq(false, pbcopy_called)
+  end)
+  package.loaded["vim.ui.clipboard.osc52"] = orig_osc52
+  package.preload["vim.ui.clipboard.osc52"] = orig_preload
+  vim.system = orig_system
+  assert(ok, err)
+end)
+
+test("direct dofile registers actions and defaults while Amber init defers until setup(opts)", function()
+  local actions, bindings = {}, {}
+  _G.rex = {
+    action = function(spec) actions[spec.name] = spec end,
+    bind = function(key, name) bindings[key] = name end,
+    json = { encode = vim.json.encode, decode = vim.json.decode },
+  }
+  -- Direct dofile (existing Rex loaders / `rex do`) registers defaults immediately.
+  dofile(root .. "annotate.lua")
+  assert(actions.annotate_open)
+  assert(actions.bookmarks_open)
+  eq("annotate_open", bindings["ctrl+s>o"])
+  eq("bookmarks_open", bindings["ctrl+s>b"])
+  -- Amber module entrypoint defers registration until M.setup(opts) is called.
+  actions, bindings = {}, {}
+  local mod = dofile(root .. "../lua/rex-annotation/init.lua")
+  eq(nil, actions.annotate_open)
+  eq(nil, bindings["ctrl+s>o"])
+  mod.setup({ key = "ctrl+h>r", bookmarks_key = false })
+  assert(actions.annotate_open)
+  assert(actions.bookmarks_open)
+  eq("annotate_open", bindings["ctrl+h>r"])
+  eq(nil, bindings["ctrl+s>o"])
+  eq(nil, bindings["ctrl+s>b"])
+  _G.rex = nil
 end)
 
 print("PASS " .. passed .. " Rex annotation tests")

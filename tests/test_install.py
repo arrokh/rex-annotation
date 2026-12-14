@@ -320,6 +320,41 @@ class InstallerTests(unittest.TestCase):
         quoted = INSTALL.lua_string(value)
         self.assertEqual(quoted, "[==[" + value + "]==]")
 
+    def test_generated_rex_loader_invokes_setup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / ".config/rex"
+            env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "PATH": "/usr/bin:/bin"}
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/install.py"), "--rex"],
+                                    env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            loader = (config / "rex-annotation.lua").read_text()
+            self.assertIn(str(ROOT / "rex/annotate.lua"), loader)
+            self.assertIn(".setup()", loader)
+
+    def test_hooks_only_excludes_pi_even_when_pi_is_on_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            commands = home / "commands"
+            commands.mkdir()
+            for name in ("pi", "agy"):
+                executable = commands / name
+                if name == "pi":
+                    executable.write_text("#!" + sys.executable + "\nraise RuntimeError('pi must not run in --hooks-only mode')\n")
+                else:
+                    executable.write_text("#!" + sys.executable + "\nraise SystemExit(0)\n")
+                executable.chmod(0o755)
+            env = {**os.environ, "HOME": str(home), "PATH": str(commands),
+                   "XDG_CONFIG_HOME": str(home / ".config"),
+                   "PI_CODING_AGENT_DIR": str(home / ".pi/agent")}
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/install.py"), "--hooks-only"],
+                                    env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((home / ".config/rex/init.lua").exists())
+            self.assertFalse((home / ".pi/agent/settings.json").exists())
+            self.assertTrue((home / ".gemini/config/hooks.json").is_file())
+            self.assertNotIn("Pi registration", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

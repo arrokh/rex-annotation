@@ -1,6 +1,7 @@
 -- Shared, local bookmarks UI. It does not inspect or contact the current agent.
 local source = debug.getinfo(1, "S").source:sub(2)
 local directory = assert(source:match("^(.*[/\\])"), "Missing bookmarks view directory")
+local core = dofile(directory .. "annotate_core.lua")
 local M = {}
 
 local function scratch(lines)
@@ -285,9 +286,10 @@ function M.start(target)
   local services = {
     quit = function() vim.cmd("qa!") end,
     copy = function(payload)
-      assert(target.clipboard ~= false, "Clipboard copy is unavailable on this client")
-      local result = vim.system({ "/usr/bin/pbcopy" }, { stdin = payload, timeout = 3000 }):wait()
-      assert(result.code == 0, "Clipboard failed; bookmark remains saved")
+      core.copy_clipboard(target, payload, {
+        unavailable_message = "Clipboard copy is unavailable on this client",
+        fail_message = "Clipboard failed; bookmark remains saved",
+      })
     end,
   }
   return M.open(target, store, services)

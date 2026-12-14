@@ -165,6 +165,45 @@ class NativeScopeTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_unlinked_or_self_updated_agy_is_recognized_without_foreground_path(self):
+        self.assertEqual(
+            native_scope._recognized_agent({"last_exit": None, "foreground": {"pid": 42, "name": "agy", "argv0": "agy"}}),
+            "agy",
+        )
+        self.assertEqual(
+            native_scope._recognized_agent({"last_exit": None, "foreground": {"pid": 42, "name": "agy"}}),
+            "agy",
+        )
+        self.assertEqual(
+            native_scope._recognized_agent({
+                "last_exit": None,
+                "foreground": {"pid": 42, "path": "/Users/test/.local/bin/agy.1796892061610026000.old"},
+            }),
+            "agy",
+        )
+        self.assertEqual(native_scope._agent_path("/Users/test/.local/bin/agy.1796892061610026000.old"), "agy")
+        self.assertEqual(native_scope._agent_path("/Users/test/.local/bin/agy (deleted)"), "agy")
+        self.assertEqual(native_scope._agent_path("agy"), "agy")
+        self.assertIsNone(
+            native_scope._recognized_agent({"last_exit": None, "foreground": {"pid": 42, "name": "zsh", "argv0": "-zsh"}})
+        )
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS libproc fallback test")
+    def test_darwin_process_info_falls_back_to_bsd_name_when_proc_pidpath_fails(self):
+        real_cdll = native_scope.ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+
+        class FakeLib:
+            proc_pidinfo = real_cdll.proc_pidinfo
+
+            @staticmethod
+            def proc_pidpath(_pid, _buf, _size):
+                return 0
+
+        with mock.patch.object(native_scope.ctypes, "CDLL", return_value=FakeLib()):
+            info = native_scope._darwin_process_info(os.getpid())
+        self.assertEqual(info.pid, os.getpid())
+        self.assertTrue(info.path)
+
 
 if __name__ == "__main__":
     unittest.main()
