@@ -54,6 +54,17 @@ class ClaudeParallelToolsTests(unittest.TestCase):
         self.path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
         return replies._parse_transcript("claude", str(self.path), SESSION)
 
+    def test_prompt_context_ignores_abandoned_fork(self):
+        rows = [entry("user", "root", None, "Root"),
+                entry("assistant", "start", "root", [{"type": "text", "text": "Ready"}], "r1"),
+                entry("user", "active", "start", "Active request"),
+                entry("user", "other", "start", "Abandoned request"),
+                entry("assistant", "answer", "active", [{"type": "text", "text": "Done"}], "r2"),
+                {"type": "last-prompt", "sessionId": SESSION, "leafUuid": "answer"}]
+        data = "".join(json.dumps(row) + "\n" for row in rows).encode()
+        result = replies._claude_replies(self.path, SESSION, data, include_prompts=True)
+        self.assertEqual([r["prompt"] for r in result], ["Root", "Active request"])
+
     def test_interleaved_parallel_tool_results_keep_all_visible_text(self):
         result = self.parse(parallel_rows())
         self.assertEqual([r["text"] for r in result], ["Before tools.", "After tools. | é猫"])
