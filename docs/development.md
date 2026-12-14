@@ -14,6 +14,8 @@ Neovim; have those system tools available first.
 npm test
 ```
 
+The `Checks` workflow runs the fixtures and Homebrew package validation on a standard Intel macOS runner. New commits cancel older checks for the same PR, not checks on `main`. To verify Apple Silicon specifically, select **Actions → Checks → Run workflow → Run the same checks on Apple Silicon instead of Intel**. A job waiting for a hosted runner has not started any tests; inspect the first failed step or the runner annotation before diagnosing a code failure.
+
 On macOS, use the same Python PATH as CI when possible:
 
 ```sh

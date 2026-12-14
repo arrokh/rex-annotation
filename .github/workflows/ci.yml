@@ -4,29 +4,55 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Run the same checks on Apple Silicon instead of Intel
+        type: boolean
+        default: false
+
+# Do not spend limited macOS capacity on superseded revisions of the same PR.
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   tests:
-    runs-on: macos-latest
+    # Use the standard Intel pool while hosted macOS arm64 capacity is constrained.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15
     env:
       HOMEBREW_NO_ANALYTICS: "1"
       HOMEBREW_NO_AUTO_UPDATE: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-      - name: Install test dependencies
-        run: brew install neovim python@3.14
-      - name: Unit and integration fixtures
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Install pinned Neovim binary
+        working-directory: ${{ runner.temp }}
         run: |
-          export PATH="$(brew --prefix python@3.14)/libexec/bin:$PATH"
-          npm test
+          case "$(uname -m)" in
+            x86_64) arch=x86_64; sha=1a50e1483158dd5a12e7ebdbdef194848950e25589e948ddfa00ec02fd49c7b5 ;;
+            arm64) arch=arm64; sha=465d836c7a5bf950f026c4f2debc4764f5699a26e56f431da098bcbbfeab2c70 ;;
+            *) exit 1 ;;
+          esac
+          archive="nvim-macos-$arch.tar.gz"
+          curl --fail --location --retry 3 --output "$archive" "https://github.com/neovim/neovim/releases/download/v0.12.7/$archive"
+          echo "$sha  $archive" | shasum -a 256 --check
+          tar -xzf "$archive"
+          echo "$PWD/nvim-macos-$arch/bin" >> "$GITHUB_PATH"
+      - name: Unit and integration fixtures
+        run: npm test
       - name: Validate Homebrew package
         run: |
           python3 scripts/brew-package.py
