@@ -301,6 +301,25 @@ function M.send(call, target, original, payload, pi_send, validate_session)
     return pi_send(payload)
   end
   if validate_session then validate_session() end
+  -- Atomic paste + Enter via com.superlogical.terminal.input (Rex >= 1.0.2-preview.1)
+  -- works regardless of bracketed paste mode and prevents state drift between them.
+  local input_ok, input_result = pcall(call, "com.superlogical.terminal.input", {
+    session_id = target.session_id,
+    block_id = target.block_id,
+    args = {
+      parts = {
+        { paste = payload },
+        { key = "enter" },
+      },
+    },
+  })
+  if input_ok then return input_result end
+  local input_err = tostring(input_result)
+  if not (input_err:find("method not found", 1, true) and input_err:find('"input"', 1, true)) then
+    error(input_result, 0)
+  end
+  -- Older Rex servers without com.superlogical.terminal.input fall back to
+  -- bracketed paste + post-paste revalidation + Enter via block.event.
   local modes = call("com.superlogical.terminal.modes", args)
   local bracketed = false
   for _, mode in ipairs(modes.modes or {}) do

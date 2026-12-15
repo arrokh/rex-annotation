@@ -73,20 +73,30 @@ test("insertion targets the saved recognized foreground and sends exactly one pa
     event = { type = "paste", payload = { text = "quote\ncomment" } } } }, events)
 end)
 
-test("explicit Send pastes then submits only after a separate service call", function()
+test("explicit Send submits paste and Enter atomically via terminal.input", function()
   local process = { foreground = { pid = 42, name = "node", path = "/bin/node", argv0 = "pi" } }
   local original = core.identity(process)
-  local events = {}
+  local calls = {}
   core.send(function(method, args)
     if method == "com.superlogical.terminal.process" then return process end
-    if method == "com.superlogical.terminal.modes" then return { modes = { { number = 2004, set = true } } } end
-    events[#events + 1] = args.event
+    calls[#calls + 1] = { method = method, args = args }
     return {}
   end, { session_id = "session:test", block_id = "block:source" }, original, "quote\ncomment")
   eq({
-    { type = "paste", payload = { text = "quote\ncomment" } },
-    { type = "key", payload = { key = "enter" } },
-  }, events)
+    {
+      method = "com.superlogical.terminal.input",
+      args = {
+        session_id = "session:test",
+        block_id = "block:source",
+        args = {
+          parts = {
+            { paste = "quote\ncomment" },
+            { key = "enter" },
+          },
+        },
+      },
+    },
+  }, calls)
   local sent
   core.send(function(method)
     if method == "com.superlogical.terminal.process" then return process end
