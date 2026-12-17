@@ -192,3 +192,9 @@ test('a symlink socket directory is rejected without altering its target', async
     assert.equal((await lstat(join(root, 'real'))).mode & 0o777, 0o755);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('a cut message ends on a character boundary and keeps a real replacement character', () => {
+  const cut = (text, messageBytes) => capMessages([{ id: 'm', timestamp: '', text }], { messageBytes }).messages[0];
+  assert.deepEqual(cut('a\uFFFDbc', 4), { id: 'm', timestamp: '', text: 'a\uFFFD', truncated: true });
+  assert.deepEqual(cut('aé', 2), { id: 'm', timestamp: '', text: 'a', truncated: true });
+});

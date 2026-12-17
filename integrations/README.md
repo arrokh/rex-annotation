@@ -154,9 +154,14 @@ A message over 256 KiB is cut and marked `"truncated": true`. Past 4 MiB or
 2,000 messages, the newest are kept and the list is marked `"truncated": true`.
 Agent-inserted user records are skipped: Claude task notifications,
 slash-command wrappers and output, bash mode, interrupt markers, compaction
-summaries and meta records; Codex environment context and AGENTS.md
-instructions. Claude messages sent while it works (queued-command
-attachments) count. `<system-reminder>` blocks are removed from a message.
+summaries and meta records; Codex AGENTS.md instructions and any Codex user
+block that is one XML-style element (`<environment_context>`, `<skill>`,
+`<user_action>`, `<recommended_plugins>`, and similar) or a lone tag around a
+pasted image. A message you type that is only one such element is skipped too.
+Claude messages sent while it works (queued-command attachments) count.
+`<system-reminder>` blocks are removed from a message. A message with no
+usable time is listed with an empty `timestamp`, right after the entry before
+it in the transcript.
 
 `validate` exits successfully only if agent/PID/start/Rex/conversation/transcript
 still match. The Lua layer runs it before delivery and again between paste and

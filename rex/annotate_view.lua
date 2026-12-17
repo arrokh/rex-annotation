@@ -766,9 +766,9 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   vim.wo[win].wrap = false
   vim.wo[win].number = false
   vim.wo[win].cursorline = true
-  local place = type(picker_opts.place) == "string" and picker_opts.place ~= ""
-    and (" %<· " .. statusline_text(picker_opts.place:gsub("[%c]", " ")) .. " · ") or " %<· "
-  vim.wo[win].winbar = statusline_text(heading) .. place .. "newest first · Enter opens reply"
+  local folder = type(picker_opts.folder) == "string" and picker_opts.folder ~= ""
+    and (" %<· " .. statusline_text(picker_opts.folder:gsub("[%c]", " ")) .. " · ") or " %<· "
+  vim.wo[win].winbar = statusline_text(heading) .. folder .. "newest first · Enter opens reply"
   local drafts = core.reply_drafts(target.block_id, #replies, target.heading, target.strip_file_urls)
   local note_marks = vim.api.nvim_create_namespace("rex-annotate-picker-notes")
   local function note_count(count) return count .. (count == 1 and " note" or " notes") end
@@ -976,8 +976,8 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       return true
     end
     local source_title = agent_title == "Pi" and "PI REPLY" or agent_title .. " REPLY"
-    if type(picker_opts.place) == "string" and picker_opts.place ~= "" then
-      source_title = source_title .. " · " .. picker_opts.place:gsub("[%c]", " ")
+    if type(picker_opts.folder) == "string" and picker_opts.folder ~= "" then
+      source_title = source_title .. " · " .. picker_opts.folder:gsub("[%c]", " ")
     end
     picker.editor = M.open(reply.text, target, services, source_title, on_back, drafts, row - 2)
     return picker.editor
@@ -1045,7 +1045,7 @@ local function api(method, args)
 end
 
 -- The pane's folder, shown so a wrong target is easy to spot.
-local function pane_place(original)
+local function pane_folder(original)
   local cwd = original and original.cwd
   if type(cwd) ~= "string" or cwd == "" then return nil end
   return vim.fn.fnamemodify(cwd, ":~")
@@ -1073,7 +1073,7 @@ function M.load_messages(target)
     response = core.agent_request(target, original, { op = "messages" })
   end
   assert(type(response.messages) == "table", "Agent adapter returned no message list")
-  return { agent = original.agent, place = pane_place(original), messages = response.messages,
+  return { agent = original.agent, folder = pane_folder(original), messages = response.messages,
     truncated = response.truncated == true }
 end
 
@@ -1085,6 +1085,8 @@ local function write_debug(target)
   local directory = home .. "/rex-annotation"
   vim.fn.mkdir(directory, "p", 448) -- 0700
   local path = directory .. "/debug.log"
+  local stat = uv.fs_stat(path)
+  if stat and stat.size >= 1024 * 1024 then uv.fs_rename(path, path .. ".1") end -- Keep at most ~2 MiB.
   local fd = uv.fs_open(path, "a", 384) -- 0600
   if not fd then return end
   uv.fs_fchmod(fd, 384)
@@ -1174,7 +1176,7 @@ function M.start(target)
       if target.render_markdown == nil then target.render_markdown = true end
       local auto_open = target.auto_open_latest ~= false
       local picker = M.pick_replies(response.replies, target, services, original.agent, response.sessionId, nil,
-        { show_preview = not auto_open, last_message = response.lastMessage, place = pane_place(original) })
+        { show_preview = not auto_open, last_message = response.lastMessage, folder = pane_folder(original) })
       if auto_open then
         picker.select(3)
       end

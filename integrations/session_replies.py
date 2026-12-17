@@ -678,13 +678,39 @@ def _typed_message_text(agent: str, raw: Any) -> Optional[str]:
     return text
 
 
+CODEX_LONE_TAG = re.compile(r"</?[A-Za-z][\w-]*(?:\s[^>]*)?>")
+CODEX_ELEMENT_START = re.compile(r"<([A-Za-z][\w-]*)(?:\s[^>]*)?>")
+
+
+def _codex_context_block(text: str) -> bool:
+    """Codex sends context (skills, review actions, plugins, notifications) as user-role
+    blocks that are one XML-style element, and wraps a pasted image in lone tags."""
+    text = text.strip()
+    if CODEX_LONE_TAG.fullmatch(text):
+        return True
+    match = CODEX_ELEMENT_START.match(text)
+    return bool(match) and text.endswith("</{}>".format(match.group(1)))
+
+
 def _make_message(message_id: Any, timestamp: Any, text: str, order: int):
     try:
-        key = _timestamp_key(timestamp)
         message_id = _require_token(message_id, "user message id", 512)
     except ReplyError:
-        return None  # A message without a usable time cannot be placed; replies still load.
+        return None  # Without an id the message cannot be listed; replies still load.
+    try:
+        key = _timestamp_key(timestamp)
+    except ReplyError:
+        # Unknown time: list it without an age; read_conversation places it by transcript order.
+        key, timestamp = None, ""
     return key, order, {"id": message_id, "timestamp": timestamp, "text": text}
+
+
+def _record_message(messages: Optional[list], message_id: Any, timestamp: Any, text: str, order: int) -> None:
+    if messages is None:
+        return
+    item = _make_message(message_id, timestamp, text, order)
+    if item:
+        messages.append(item)
 
 
 def _entry_hash(entry: Dict[str, Any]) -> str:
@@ -761,10 +787,7 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
             typed = _typed_message_text("claude", _claude_queued_prompt(entry))
             if typed:
                 last_prompt = _clean_prompt_snippet(typed) or last_prompt
-                if messages is not None:
-                    item = _make_message(entry.get("uuid"), entry.get("timestamp"), typed, order)
-                    if item:
-                        messages.append(item)
+                _record_message(messages, entry.get("uuid"), entry.get("timestamp"), typed, order)
             continue
         if ((include_prompts or messages is not None) and entry.get("type") == "user"
                 and entry.get("uuid") in active_message_ids and _claude_main_entry(entry)
@@ -775,10 +798,7 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
                 typed = _typed_message_text("claude", _claude_text(msg.get("content")))
                 if typed:
                     last_prompt = _clean_prompt_snippet(typed) or last_prompt
-                    if messages is not None:
-                        item = _make_message(entry.get("uuid"), entry.get("timestamp"), typed, order)
-                        if item:
-                            messages.append(item)
+                    _record_message(messages, entry.get("uuid"), entry.get("timestamp"), typed, order)
         if entry.get("type") != "assistant" or not _claude_main_entry(entry):
             continue
         message = entry.get("message")
@@ -857,15 +877,13 @@ def _codex_replies(path: Path, conversation_id: str, data: bytes,
         if payload.get("type") == "message" and payload.get("role") == "user":
             ucontent = payload.get("content")
             if (include_prompts or messages is not None) and isinstance(ucontent, list):
-                parts = [b.get("text", "") for b in ucontent if isinstance(b, dict) and b.get("type") in ("input_text", "text") and isinstance(b.get("text"), str)]
+                parts = [b.get("text", "") for b in ucontent if isinstance(b, dict) and b.get("type") in ("input_text", "text")
+                         and isinstance(b.get("text"), str) and not _codex_context_block(b["text"])]
                 typed = _typed_message_text("codex", "\n".join(parts) if parts else None)
                 if typed:
                     last_prompt = _clean_prompt_snippet(typed) or last_prompt
-                    if messages is not None:
-                        message_id = payload.get("id") or entry.get("id") or _entry_hash(entry)
-                        item = _make_message(message_id, entry.get("timestamp"), typed, order)
-                        if item:
-                            messages.append(item)
+                    message_id = payload.get("id") or entry.get("id") or _entry_hash(entry)
+                    _record_message(messages, message_id, entry.get("timestamp"), typed, order)
             continue
         if payload.get("type") != "message" or payload.get("role") != "assistant":
             continue
@@ -926,15 +944,12 @@ def _agy_replies(path: Path, conversation_id: str, data: bytes,
                 typed = _typed_message_text("agy", entry.get("content"))
                 if typed:
                     last_prompt = _clean_prompt_snippet(typed) or last_prompt
-                    if messages is not None:
-                        step = entry.get("step_index")
-                        if isinstance(step, int) and not isinstance(step, bool):
-                            message_id = "{}:step-{}".format(conversation_id, step)
-                        else:
-                            message_id = _entry_hash(entry)
-                        item = _make_message(message_id, entry.get("created_at"), typed, order)
-                        if item:
-                            messages.append(item)
+                    step = entry.get("step_index")
+                    if isinstance(step, int) and not isinstance(step, bool):
+                        message_id = "{}:step-{}".format(conversation_id, step)
+                    else:
+                        message_id = _entry_hash(entry)
+                    _record_message(messages, message_id, entry.get("created_at"), typed, order)
             continue
         if entry.get("type") != "PLANNER_RESPONSE":
             continue
@@ -992,6 +1007,12 @@ def read_conversation(agent: str, transcript_path: str, conversation_id: str, in
     collected = []
     keyed = _parse_transcript(agent, transcript_path, conversation_id, include_prompts=include_prompts,
                               messages=collected, keyed=True)
+    if any(key is None for key, _, _ in collected):
+        # A message with an unknown time sorts right after the entry before it in the transcript.
+        known = sorted((order, key) for key, order, _ in keyed + collected if key is not None)
+        earliest = _datetime.datetime.min.replace(tzinfo=_datetime.timezone.utc)
+        collected = [(key if key is not None else max((k for o, k in known if o < order), default=earliest),
+                      order, message) for key, order, message in collected]
     collected.sort(key=lambda item: (item[0], item[1]))
     last = None
     if collected:

@@ -109,7 +109,8 @@ local function message_rows(source)
     local message = source.messages[index]
     if type(message) == "table" and type(message.text) == "string" and message.text:find("%S") then
       local excerpt = default_title(message.text)
-      lines[#lines + 1] = string.format("%6s  %s%s", core.relative_time(message.timestamp),
+      local age = core.relative_time(message.timestamp)
+      lines[#lines + 1] = string.format("%6s  %s%s", age == "?" and "" or age, -- Leave an unknown time out.
         message.truncated and "[cut] " or "", vim.fn.strcharpart(excerpt, 0, 100))
       rows[#lines] = message
       count = count + 1
@@ -175,8 +176,8 @@ function M.open(target, store, services)
     local lines, count
     lines, message_list, count = message_rows(source)
     show(lines)
-    local place = type(source.place) == "string" and source.place ~= "" and (" · " .. escape_bar(source.place)) or ""
-    vim.wo[win].winbar = "Your messages %<" .. place .. " · 1 bookmarks · Enter save as bookmark"
+    local folder = type(source.folder) == "string" and source.folder ~= "" and (" · " .. escape_bar(source.folder)) or ""
+    vim.wo[win].winbar = "Your messages %<" .. folder .. " · 1 bookmarks · Enter save as bookmark"
     vim.wo[win].statusline = " Rex Bookmarks · "
       .. (type(source.agent) == "string" and (escape_bar(source.agent) .. " · ") or "")
       .. count .. (count == 1 and " message" or " messages")

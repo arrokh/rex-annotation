@@ -57,6 +57,8 @@ Set `debug = true` in the plugin options. Each open then appends one line to
 `0600` file. A line holds the launch origin (key, palette, or API), client
 platform, target pane and tab, and the active tab and focused pane when the
 shortcut ran. It holds IDs and labels only, never reply or message text.
+When the log reaches 1 MiB, it moves to `debug.log.1` and a new log starts.
+Delete both files when you are done.
 
 ## What feedback looks like
 

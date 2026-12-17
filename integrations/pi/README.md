@@ -65,8 +65,10 @@ The event-driven socket is `/tmp/rex-annotate-pi-<uid>/<pid>.sock`; its director
 is private (`0700`) and the socket is `0600`. There is no TCP listener, polling,
 transcript-copy file, annotation handoff file, or automatic agent message.
 
-The reply list exports text blocks only. It excludes user messages, hidden
-thinking, tool calls/results, system instructions, extension state, and images.
+The reply list exports text blocks only. It excludes hidden thinking, tool
+calls/results, system instructions, extension state, and images. Your own typed
+messages are read only for `lastMessage` (ID, time, position) and, when you
+press `2` in bookmarks, for the `messages` list.
 Real code/table pipes and multiline text are preserved. Lists over 4 MiB or
 5,000 replies fail visibly instead of truncating. Requests and responses are
 bounded in size/time; Neovim waits at most three seconds for the socket.

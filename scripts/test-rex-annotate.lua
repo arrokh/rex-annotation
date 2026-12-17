@@ -922,7 +922,8 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
     quit = function() end,
     messages = function()
       loads = loads + 1
-      return { agent = "Claude Code", place = "~/work/app", truncated = true, messages = {
+      return { agent = "Claude Code", folder = "~/work/app", truncated = true, messages = {
+        { id = "m0", timestamp = "", text = "No known time" },
         { id = "m1", timestamp = "2026-01-01T00:00:00Z", text = "Old question" },
         { id = "m2", timestamp = "2026-01-02T00:00:00Z", text = "Please\treview the plan\nand keep it short" },
       } }
@@ -934,6 +935,7 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
   local rows = vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false)
   assert(rows[3]:find("Please review the plan", 1, true), rows[3]) -- Newest first.
   assert(rows[4]:find("Old question", 1, true), rows[4])
+  eq("        No known time", rows[5]) -- An unknown time is left out, not shown as "?".
   assert(vim.wo[0].winbar:find("Your messages", 1, true), vim.wo[0].winbar)
   assert(vim.wo[0].winbar:find("~/work/app", 1, true), vim.wo[0].winbar)
   assert(vim.wo[0].statusline:find("older messages not shown", 1, true), vim.wo[0].statusline)
@@ -1147,6 +1149,15 @@ test("the debug record is written privately with no transcript text", function()
     eq("bookmarks", record.mode)
     eq({ origin = "key", platform = "ios", block_id = "block:source" }, record.launch)
     assert(type(record.time) == "string")
+    -- The log stays small: past 1 MiB it moves to debug.log.1 and starts again.
+    vim.api.nvim_buf_delete(vim.api.nvim_get_current_buf(), { force = true })
+    vim.fn.writefile({ string.rep("x", 1024 * 1024) }, path)
+    dofile(root .. "annotate_view.lua").start({ mode = "bookmarks", session_id = "session:test",
+      block_id = "block:source", client_id = "client:ipad", clipboard = false, debug = { origin = "palette" } })
+    eq(1, #vim.fn.readfile(path))
+    eq("palette", vim.json.decode(vim.fn.readfile(path)[1]).launch.origin)
+    eq(384, vim.uv.fs_stat(path).mode % 512)
+    assert(vim.uv.fs_stat(path .. ".1").size > 1024 * 1024)
   end)
   vim.env.XDG_STATE_HOME, vim.env.XDG_DATA_HOME = old_state, old_data_home
   for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do

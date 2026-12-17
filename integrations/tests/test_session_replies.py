@@ -514,6 +514,51 @@ class SessionRepliesTests(unittest.TestCase):
         self.assertEqual([item["text"] for item in messages], ["Please fix the bug"])
         self.assertEqual(last["afterReplies"], 0)
 
+    def test_codex_messages_skip_context_elements_and_image_tags(self):
+        # Shapes recorded from Codex CLI 0.172 rollouts: each context block is one XML-style element.
+        path = Path(self.temporary.name) / "codex-elements.jsonl"
+        def user(blocks, second):
+            return {"timestamp": "2026-01-02T03:04:{:02d}.000Z".format(second), "type": "response_item",
+                    "payload": {"type": "message", "role": "user", "content": blocks}}
+        def text(value):
+            return {"type": "input_text", "text": value}
+        rows = [
+            {"timestamp": "2026-01-02T03:04:00.000Z", "type": "session_meta", "payload": {"id": CODEX_ID}},
+            user([text("<skill>\n<name>review</name>\n<path>/skills/review/SKILL.md</path>\n</skill>")], 1),
+            user([text("<user_action>\n  <context>User initiated a review task.</context>\n</user_action>")], 2),
+            user([text("<recommended_plugins>\nHere is a list of plugins.\n</recommended_plugins>"),
+                  text("<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>")], 3),
+            user([text('<image name=[Image #1] path="/tmp/shot.png">'), {"type": "input_image", "image_url": "data:"},
+                  text("</image>"), text("What is wrong in this screenshot?")], 4),
+            user([text("<div> stays open in the header")], 5),
+        ]
+        path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        _, messages, _ = replies.read_conversation("codex", str(path), CODEX_ID)
+        self.assertEqual([item["text"] for item in messages],
+                         ["What is wrong in this screenshot?", "<div> stays open in the header"])
+
+    def test_message_without_a_time_is_listed_after_the_entry_before_it(self):
+        path = Path(self.temporary.name) / "codex-untimed.jsonl"
+        def user(value, timestamp=None):
+            row = {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                        "content": [{"type": "input_text", "text": value}]}}
+            if timestamp:
+                row["timestamp"] = timestamp
+            return row
+        rows = [
+            {"timestamp": "2026-01-02T03:04:00.000Z", "type": "session_meta", "payload": {"id": CODEX_ID}},
+            user("first", "2026-01-02T03:04:01.000Z"),
+            {"timestamp": "2026-01-02T03:04:05.000Z", "type": "response_item", "payload": {
+                "id": "codex-reply-1", "type": "message", "role": "assistant", "phase": "final_answer",
+                "content": [{"type": "output_text", "text": "Answer"}]}},
+            user("second, with no time"),
+        ]
+        path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        _, messages, last = replies.read_conversation("codex", str(path), CODEX_ID)
+        self.assertEqual([(item["text"], item["timestamp"]) for item in messages],
+                         [("first", "2026-01-02T03:04:01.000Z"), ("second, with no time", "")])
+        self.assertEqual(last, {"id": messages[1]["id"], "timestamp": "", "afterReplies": 1})
+
     def test_agy_messages_use_the_user_request(self):
         agy_id = "33333333-3333-4333-8333-333333333333"
         path = Path(self.temporary.name) / "agy.jsonl"

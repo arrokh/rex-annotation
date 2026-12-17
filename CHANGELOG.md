@@ -2,13 +2,6 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
-## 0.2.19
-
-- Show a **Your last message** divider in the reply list. Replies above it answer the last message you typed; agent-inserted text does not count.
-- Press `2` in bookmarks to list the messages you typed in the current pane, edit one, and save it as a bookmark. Works for Claude Code/CUX, Codex, Antigravity, and Pi (Pi needs a reload for its bridge).
-- Bring back an already-open annotation or bookmarks view instead of refusing, so unsent notes stay.
-- Add `ios_placement = "overlay"` to try the Mac-style floating pane on iPhone/iPad, and `debug = true` to log which pane a shortcut targeted. Show the pane's folder in the reply list title.
-
 ## 0.2.18
 
 - Add Amber setup, Antigravity replies, remote bookmark copying, and richer reply navigation.

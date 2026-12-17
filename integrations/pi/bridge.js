@@ -68,17 +68,18 @@ function typedText(entry) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
   return text || undefined;
 }
+/** A typed message's id and time; the nth message without an id is `message-n`. */
+function messageIdentity(entry, n) {
+  return { id: typeof entry.id === 'string' ? entry.id : `message-${n}`,
+    timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '' };
+}
 /** Messages the person typed on the active branch, oldest first. */
 export function renderMessages(entries) {
   const messages = [];
   for (const entry of entries) {
     const text = typedText(entry);
     if (text === undefined) continue;
-    messages.push({
-      id: typeof entry.id === 'string' ? entry.id : `message-${messages.length + 1}`,
-      timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-      text,
-    });
+    messages.push({ ...messageIdentity(entry, messages.length + 1), text });
   }
   return messages;
 }
@@ -89,8 +90,7 @@ export function lastMessage(entries) {
     if (isReply(entry)) { replies += 1; continue; }
     if (typedText(entry) === undefined) continue;
     count += 1;
-    last = { id: typeof entry.id === 'string' ? entry.id : `message-${count}`,
-      timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '', afterReplies: replies };
+    last = { ...messageIdentity(entry, count), afterReplies: replies };
   }
   return last;
 }
@@ -101,8 +101,10 @@ export function capMessages(messages, { totalBytes = MESSAGES_TOTAL_BYTES, messa
     const item = { ...messages[index] };
     const encoded = Buffer.from(item.text, 'utf8');
     if (encoded.length > messageBytes) {
-      // Cut on a character boundary: drop a trailing partial UTF-8 sequence.
-      item.text = new TextDecoder('utf-8', { fatal: false }).decode(encoded.subarray(0, messageBytes)).replace(/\uFFFD$/, '');
+      // Cut on a character boundary: back up past UTF-8 continuation bytes (10xxxxxx).
+      let end = messageBytes;
+      while (end > 0 && (encoded[end] & 0xc0) === 0x80) end -= 1;
+      item.text = encoded.subarray(0, end).toString('utf8');
       item.truncated = true;
     }
     const size = Buffer.byteLength(item.text);
