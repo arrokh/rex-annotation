@@ -79,11 +79,19 @@ def invoke_annotation(root, session, source, installed=False):
                and c.get("info", {}).get("platform") == "macos"
                and c.get("principal", {}).get("transport") == "unix"]
     assert len(clients) == 1, "Overlay smoke needs exactly one local macOS Rex app client"
-    command = ["rex", "-C", clients[0]["client_id"], "do"]
-    command += ["annotate_open"] if installed else [str(root / "rex/annotate.lua"), "--action", "annotate_open"]
-    command += ["-s", session, "-b", source, "--json"]
-    return subprocess.run(command,
-                          capture_output=True, text=True, timeout=15)
+    with tempfile.TemporaryDirectory(prefix="rex-annotate-launch-") as temp:
+        command = ["rex", "-C", clients[0]["client_id"], "do"]
+        if installed:
+            command += ["annotate_open"]
+        else:
+            # Rex encodes a script's return value as JSON; load the checkout
+            # through a wrapper so the module table (with functions) is not returned.
+            wrapper = Path(temp) / "launch.lua"
+            wrapper.write_text("assert(loadfile(" + json.dumps(str(root / "rex/annotate.lua")) + "))()\n")
+            command += [str(wrapper), "--action", "annotate_open"]
+        command += ["-s", session, "-b", source, "--json"]
+        return subprocess.run(command,
+                              capture_output=True, text=True, timeout=15)
 
 
 def run_agents(names=("pi", "codex", "claude"), vim_check=False, bridge_check=False):
@@ -338,8 +346,15 @@ def run_overlay(clipboard=False, installed=False, leave_focus=False):
         if abs(bounds[2] - 0.5) > 1e-9 or abs(bounds[0] - (1 - bounds[2]) / 2) > 1e-9 or abs(bounds[1] - (1 - bounds[3]) / 2) > 1e-9:
             regressions.append(f"Overlay {bounds} must be centered at half the Rex window width")
         wait_for(session, block, lambda s: "SNAPSHOT" in s and "alpha beta" in s)
+        # A repeat request focuses the open view instead of refusing or opening a second one.
         duplicate = invoke_annotation(root, session, source, installed)
-        assert duplicate.returncode != 0 and "already has an annotation view" in duplicate.stderr
+        assert duplicate.returncode == 0, duplicate.stderr
+        repeated = json.loads(duplicate.stdout)
+        assert repeated["block_ids"] == [block] and repeated.get("existing") is True, repeated
+        repeat_window = next(w for w in rex("session.view", {"session_id": session})["windows"] if w["window_id"] == window)
+        floating = [item for item in repeat_window["layers"] if item.get("kind") == "floating"]
+        if len(floating) != 1 or repeat_window["focused_block_id"] != block:
+            regressions.append(f"Repeat request must focus the one open view; layers={floating}, focus={repeat_window['focused_block_id']}")
         comment = "why?\\nclarify"  # expected content, not a shell command
         if clipboard:
             comment += " " + os.environ["REX_ANNOTATE_CLIPBOARD_TOKEN"]
@@ -373,7 +388,7 @@ def run_overlay(clipboard=False, installed=False, leave_focus=False):
             regressions.append(f"Focus returned to {current['focused_block_id']}, expected {expected_focus} (target unless user moved)")
         assert "alpha beta" in terminal(session, source, "format")["content"]
         assert not regressions, "\n".join(regressions)
-        print("PASS split overlay: half-window width/alignment, annotation, preview, repeat guard, close, and correct focus", flush=True)
+        print("PASS split overlay: half-window width/alignment, annotation, preview, repeat focuses the open view, close, and correct focus", flush=True)
     finally:
         if session:
             rex("session.destroy", {"session_id": session})

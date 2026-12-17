@@ -53,6 +53,65 @@ export function renderReplies(entries) {
   }
   return replies;
 }
+export const MESSAGE_BYTES = 256 * 1024;
+export const MESSAGES_TOTAL_BYTES = 4 * 1024 * 1024;
+export const MESSAGES_COUNT = 2000;
+
+function isReply(entry) {
+  return entry.type === 'message' && entry.message?.role === 'assistant'
+    && stripVTControlCharacters(contentText(entry.message.content)).trim() !== '';
+}
+function typedText(entry) {
+  if (entry.type !== 'message' || entry.message?.role !== 'user') return undefined;
+  // Keep lines and tabs; drop terminal escapes and other control characters the bookmark store rejects.
+  const text = stripVTControlCharacters(contentText(entry.message.content).replace(/\r\n?/g, '\n'))
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
+  return text || undefined;
+}
+/** Messages the person typed on the active branch, oldest first. */
+export function renderMessages(entries) {
+  const messages = [];
+  for (const entry of entries) {
+    const text = typedText(entry);
+    if (text === undefined) continue;
+    messages.push({
+      id: typeof entry.id === 'string' ? entry.id : `message-${messages.length + 1}`,
+      timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+      text,
+    });
+  }
+  return messages;
+}
+/** Where the newest typed message sits: how many visible replies come before it. */
+export function lastMessage(entries) {
+  let replies = 0; let count = 0; let last;
+  for (const entry of entries) {
+    if (isReply(entry)) { replies += 1; continue; }
+    if (typedText(entry) === undefined) continue;
+    count += 1;
+    last = { id: typeof entry.id === 'string' ? entry.id : `message-${count}`,
+      timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '', afterReplies: replies };
+  }
+  return last;
+}
+/** Keep the newest messages that fit; mark the list when older ones were cut. */
+export function capMessages(messages, { totalBytes = MESSAGES_TOTAL_BYTES, messageBytes = MESSAGE_BYTES, count = MESSAGES_COUNT } = {}) {
+  const kept = []; let used = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const item = { ...messages[index] };
+    const encoded = Buffer.from(item.text, 'utf8');
+    if (encoded.length > messageBytes) {
+      // Cut on a character boundary: drop a trailing partial UTF-8 sequence.
+      item.text = new TextDecoder('utf-8', { fatal: false }).decode(encoded.subarray(0, messageBytes)).replace(/\uFFFD$/, '');
+      item.truncated = true;
+    }
+    const size = Buffer.byteLength(item.text);
+    if (used + size > totalBytes || kept.length >= count) return { messages: kept.reverse(), truncated: true };
+    used += size;
+    kept.push(item);
+  }
+  return { messages: kept.reverse(), truncated: false };
+}
 function contentText(content) {
   return typeof content === 'string' ? content : (content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n');
 }
@@ -89,7 +148,10 @@ export async function startBridge(getContext, options) {
         if (request.op === 'snapshot') {
           socket.end(JSON.stringify({ ok: true, pid, sessionId, text: renderBranch(ctx.sessionManager.getBranch()) }));
         } else if (request.op === 'replies') {
-          socket.end(JSON.stringify({ ok: true, pid, sessionId, replies: renderReplies(ctx.sessionManager.getBranch()) }));
+          const entries = ctx.sessionManager.getBranch();
+          socket.end(JSON.stringify({ ok: true, pid, sessionId, replies: renderReplies(entries), lastMessage: lastMessage(entries) }));
+        } else if (request.op === 'messages') {
+          socket.end(JSON.stringify({ ok: true, pid, sessionId, ...capMessages(renderMessages(ctx.sessionManager.getBranch())) }));
         } else if (request.op === 'status') {
           socket.end(JSON.stringify({ ok: true, pid, sessionId }));
         } else if (request.op === 'insert' || request.op === 'send') {

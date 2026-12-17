@@ -408,5 +408,165 @@ class SessionRepliesTests(unittest.TestCase):
         self.assertIn("does not match rex_session", stderr)
 
 
+    def claude_rows(self, rows):
+        entries, parent = [], None
+        for index, row in enumerate(rows):
+            entry = {"uuid": row.get("uuid", "e{}".format(index)), "parentUuid": parent,
+                     "sessionId": CLAUDE_ID, "timestamp": "2026-01-02T03:04:{:02d}.000Z".format(index)}
+            entry.update(row)
+            parent = entry["uuid"]
+            entries.append(entry)
+        path = Path(self.temporary.name) / (CLAUDE_ID + ".jsonl")
+        path.write_text("\n".join(json.dumps(item) for item in entries) + "\n", encoding="utf-8")
+        return str(path)
+
+    @staticmethod
+    def claude_user(content, **flags):
+        row = {"type": "user", "message": {"role": "user", "content": content}}
+        row.update(flags)
+        return row
+
+    @staticmethod
+    def claude_assistant(text):
+        return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+    def test_claude_messages_keep_only_what_the_user_typed(self):
+        path = self.claude_rows([
+            dict(self.claude_user("First question"), uuid="typed-1"),
+            self.claude_assistant("Answer one"),
+            self.claude_user("<task-notification>\n<task-id>t1</task-id>\n</task-notification>"),
+            self.claude_assistant("Answer two"),
+            dict(self.claude_user([
+                {"type": "text", "text": "<system-reminder>hook context</system-reminder>"},
+                {"type": "text", "text": "Second\r\n\tquestion \u001b[31mred\u001b[0m\u0007"},
+                {"type": "image", "source": {"type": "base64", "data": "hidden"}},
+            ]), uuid="typed-2"),
+            self.claude_assistant("Answer three"),
+            self.claude_user([{"type": "text", "text": "[Request interrupted by user]"}]),
+            self.claude_user("<command-name>/model</command-name>\n<command-args></command-args>"),
+            self.claude_user("<local-command-stdout>Set model</local-command-stdout>"),
+            self.claude_user("expanded skill text", isMeta=True),
+            self.claude_user("This session is being continued from a previous conversation.",
+                             isCompactSummary=True, isVisibleInTranscriptOnly=True),
+            dict(self.claude_user('<pasted_content id="p1">\nline A\nline B\n</pasted_content id="p1">\nplease review'),
+                 uuid="typed-3"),
+        ])
+        replies_list, messages, last = replies.read_conversation("claude", path, CLAUDE_ID)
+        self.assertEqual([item["text"] for item in replies_list], ["Answer one", "Answer two", "Answer three"])
+        self.assertEqual([(item["id"], item["text"]) for item in messages], [
+            ("typed-1", "First question"),
+            ("typed-2", "Second\n\tquestion red"),
+            ("typed-3", "line A\nline B\nplease review"),
+        ])
+        self.assertEqual(last, {"id": "typed-3", "timestamp": "2026-01-02T03:04:11.000Z", "afterReplies": 3})
+
+    def test_last_message_counts_only_replies_older_than_it(self):
+        path = self.claude_rows([
+            dict(self.claude_user("Start"), uuid="typed-1"),
+            self.claude_assistant("Old answer"),
+            dict(self.claude_user("Follow up"), uuid="typed-2"),
+            self.claude_assistant("New answer"),
+            self.claude_assistant("Newest answer"),
+            self.claude_user("<task-notification>done</task-notification>"),
+        ])
+        _, _, last = replies.read_conversation("claude", path, CLAUDE_ID)
+        self.assertEqual(last["id"], "typed-2")
+        self.assertEqual(last["afterReplies"], 1)
+        empty = self.claude_rows([self.claude_assistant("Only an answer")])
+        self.assertIsNone(replies.read_conversation("claude", empty, CLAUDE_ID)[2])
+
+    def test_claude_messages_include_ones_sent_while_the_agent_worked(self):
+        def queued(prompt, mode="prompt", kind="human"):
+            return {"type": "attachment", "attachment": {
+                "type": "queued_command", "prompt": prompt, "commandMode": mode,
+                "origin": {"kind": kind}, "humanTurn": kind == "human"}}
+        path = self.claude_rows([
+            dict(self.claude_user("Start the work"), uuid="typed-1"),
+            self.claude_assistant("Working on it"),
+            dict(queued("also update the docs"), uuid="queued-1"),
+            dict(queued("ls -la", mode="bash"), uuid="queued-bash"),
+            dict(queued("from a hook", kind="system"), uuid="queued-system"),
+            self.claude_assistant("Docs updated too"),
+        ])
+        _, messages, last = replies.read_conversation("claude", path, CLAUDE_ID)
+        self.assertEqual([(item["id"], item["text"]) for item in messages],
+                         [("typed-1", "Start the work"), ("queued-1", "also update the docs")])
+        self.assertEqual(last["afterReplies"], 1)
+
+    def test_codex_messages_skip_injected_context(self):
+        path = Path(self.temporary.name) / "codex-context.jsonl"
+        def user(text, second):
+            return {"timestamp": "2026-01-02T03:04:{:02d}.000Z".format(second), "type": "response_item",
+                    "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        rows = [
+            {"timestamp": "2026-01-02T03:04:00.000Z", "type": "session_meta", "payload": {"id": CODEX_ID}},
+            user("# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>", 1),
+            user("<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>", 2),
+            user("<user_instructions>legacy</user_instructions>", 3),
+            user("Please fix the bug", 4),
+            {"timestamp": "2026-01-02T03:04:05.000Z", "type": "response_item", "payload": {
+                "id": "codex-reply-1", "type": "message", "role": "assistant", "phase": "final_answer",
+                "content": [{"type": "output_text", "text": "Fixed."}]}},
+            user("<turn_aborted>interrupted</turn_aborted>", 6),
+        ]
+        path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        _, messages, last = replies.read_conversation("codex", str(path), CODEX_ID)
+        self.assertEqual([item["text"] for item in messages], ["Please fix the bug"])
+        self.assertEqual(last["afterReplies"], 0)
+
+    def test_agy_messages_use_the_user_request(self):
+        agy_id = "33333333-3333-4333-8333-333333333333"
+        path = Path(self.temporary.name) / "agy.jsonl"
+        rows = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-12-06T12:00:00Z",
+             "content": "<USER_REQUEST>\nFix the wrapping bug\nin two places\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-12-06T12:00:10Z", "content": "Done"},
+        ]
+        path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        _, messages, last = replies.read_conversation("agy", str(path), agy_id)
+        self.assertEqual(messages[0]["text"], "Fix the wrapping bug\nin two places")
+        self.assertEqual(messages[0]["id"], agy_id + ":step-0")
+        self.assertEqual(last["afterReplies"], 0)
+
+    def test_message_list_keeps_the_newest_within_its_caps(self):
+        messages = [{"id": "m{}".format(i), "timestamp": "t", "text": "x" * 10} for i in range(5)]
+        kept, truncated = replies.cap_messages(messages, total_bytes=35, message_bytes=1000)
+        self.assertTrue(truncated)
+        self.assertEqual([item["id"] for item in kept], ["m2", "m3", "m4"])
+        kept, truncated = replies.cap_messages([{"id": "big", "timestamp": "t", "text": "é" * 10}],
+                                               total_bytes=1000, message_bytes=7)
+        self.assertFalse(truncated)
+        self.assertEqual(kept[0]["text"], "ééé")
+        self.assertTrue(kept[0]["truncated"])
+
+    def test_cli_replies_report_last_message_and_messages_op_returns_full_text(self):
+        home = Path(self.temporary.name) / "codex-home"
+        directory = home / "sessions/2026/01/02"
+        directory.mkdir(parents=True)
+        path = directory / ("rollout-2026-01-02T03-04-05-" + CODEX_ID + ".jsonl")
+        path.write_text((FIXTURES / "codex_session.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+        self.register(path=str(path))
+        process = {"foreground": {"pid": os.getpid(), "path": "/opt/homebrew/bin/codex"}}
+        process_info = native_scope.ProcessInfo(os.getpid(), 1, os.geteuid(),
+                                                replies._process_start_identity(os.getpid()), "/opt/homebrew/bin/codex")
+        common = ["--agent", "codex", "--pid", str(os.getpid()), "--session", "rex-session", "--block", "b1"]
+        with mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+             mock.patch.object(native_scope, "_process_info", return_value=process_info), \
+             mock.patch.object(native_scope, "_open_codex_rollouts", return_value=[str(path.resolve())]):
+            status, stdout, stderr = self.run_cli(["replies", *common, "--include-prompts"])
+            self.assertEqual((status, stderr), (0, ""))
+            self.assertEqual(json.loads(stdout)["lastMessage"],
+                             {"id": json.loads(stdout)["lastMessage"]["id"],
+                              "timestamp": "2026-01-02T03:04:06.000Z", "afterReplies": 0})
+            status, stdout, stderr = self.run_cli(["messages", *common])
+            self.assertEqual((status, stderr), (0, ""))
+            result = json.loads(stdout)
+            self.assertEqual(result["sessionId"], CODEX_ID)
+            self.assertEqual([item["text"] for item in result["messages"]], ["secret user prompt"])
+            self.assertFalse(result["truncated"])
+
+
 if __name__ == "__main__":
     unittest.main()

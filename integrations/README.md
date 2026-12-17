@@ -129,6 +129,7 @@ Start a new process deliberately after setup.
 
 ```sh
 python3 integrations/session_replies.py replies --agent codex --pid PID --session REX_SESSION --block REX_BLOCK
+python3 integrations/session_replies.py messages --agent codex --pid PID --session REX_SESSION --block REX_BLOCK
 python3 integrations/session_replies.py validate --agent codex --pid PID --session REX_SESSION --block REX_BLOCK --conversation ID
 ```
 
@@ -136,8 +137,26 @@ Use `--agent claude` for Claude Code. Replies are **oldest first**; Lua reverses
 them for the newest-first picker. Success is JSON:
 
 ```json
-{"sessionId":"conversation-id","replies":[{"id":"internal-id","timestamp":"2026-01-02T03:04:05Z","text":"Visible reply"}]}
+{"sessionId":"conversation-id","replies":[{"id":"internal-id","timestamp":"2026-01-02T03:04:05Z","text":"Visible reply"}],
+ "lastMessage":{"id":"message-id","timestamp":"2026-01-02T03:04:06Z","afterReplies":1}}
 ```
+
+`lastMessage` is present when you have typed a message. `afterReplies` counts
+replies that sort before it, with the same key as the reply list, so the picker
+draws its divider at that boundary. `messages` returns the text you typed,
+oldest first, with lines kept and terminal escapes removed:
+
+```json
+{"sessionId":"conversation-id","messages":[{"id":"message-id","timestamp":"2026-01-02T03:04:06Z","text":"Your message"}],"truncated":false}
+```
+
+A message over 256 KiB is cut and marked `"truncated": true`. Past 4 MiB or
+2,000 messages, the newest are kept and the list is marked `"truncated": true`.
+Agent-inserted user records are skipped: Claude task notifications,
+slash-command wrappers and output, bash mode, interrupt markers, compaction
+summaries and meta records; Codex environment context and AGENTS.md
+instructions. Claude messages sent while it works (queued-command
+attachments) count. `<system-reminder>` blocks are removed from a message.
 
 `validate` exits successfully only if agent/PID/start/Rex/conversation/transcript
 still match. The Lua layer runs it before delivery and again between paste and
@@ -160,9 +179,10 @@ so a delayed old SessionEnd cannot remove a newer session's binding.
   Malformed, stale, oversized-record, mismatched and control-bearing input fails
   visibly. A truncated Claude prefix is accepted only when its remaining graph
   and active-leaf marker prove one unambiguous path.
-- Only known assistant-visible blocks are read: Claude `text`, Codex
+- Only known assistant-visible blocks are read as replies: Claude `text`, Codex
   `output_text`/`refusal` on visible channels. Hidden analysis/thinking, tools,
-  user messages, images, sidechains, summaries and unknown channels are excluded.
+  images, sidechains, summaries and unknown channels are excluded. Typed user
+  messages are read only as described for `lastMessage` and `messages`.
   Empty replies are skipped; terminal escapes are stripped.
 - Claude streams one assistant record per content block. Parallel tool results
   can point to their own tool-call records, so sibling UUID links alone are not

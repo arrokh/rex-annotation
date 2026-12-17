@@ -690,52 +690,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   return session
 end
 
-local function parse_timestamp(value)
-  if type(value) ~= "string" then return nil end
-  local year, month, day, hour, minute, second, suffix = value:match(
-    "^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(.*)$")
-  if not year then return nil end
-  year, month, day = tonumber(year), tonumber(month), tonumber(day)
-  hour, minute, second = tonumber(hour), tonumber(minute), tonumber(second)
-  local zone = suffix
-  if zone:sub(1, 1) == "." then zone = zone:match("^%.[0-9]+(.*)$") or "" end
-  local offset = 0
-  if zone ~= "Z" and zone ~= "z" then
-    local sign, offset_hour, offset_minute = zone:match("^([+-])(%d%d):?(%d%d)$")
-    if not sign then return nil end
-    offset_hour, offset_minute = tonumber(offset_hour), tonumber(offset_minute)
-    if offset_hour > 14 or offset_minute > 59 or (offset_hour == 14 and offset_minute ~= 0) then return nil end
-    offset = (offset_hour * 60 + offset_minute) * (sign == "+" and 1 or -1)
-  end
-  local month_days = { 31, (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) and 29 or 28,
-    31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
-  if year < 1 or month < 1 or month > 12 or day < 1 or day > month_days[month]
-    or hour > 23 or minute > 59 or second > 59 then return nil end
-  local adjusted_year = year - (month <= 2 and 1 or 0)
-  local era = math.floor(adjusted_year / 400)
-  local year_of_era = adjusted_year - era * 400
-  local month_index = month + (month > 2 and -3 or 9)
-  local day_of_year = math.floor((153 * month_index + 2) / 5) + day - 1
-  local day_of_era = year_of_era * 365 + math.floor(year_of_era / 4) - math.floor(year_of_era / 100) + day_of_year
-  return (era * 146097 + day_of_era - 719468) * 86400 + hour * 3600 + minute * 60 + second - offset * 60
-end
-
-local function relative_time(timestamp)
-  local instant = parse_timestamp(timestamp)
-  if not instant then return "?" end
-  local delta = instant - os.time()
-  local future = delta > 0
-  local seconds = math.abs(delta)
-  if seconds < 60 then return future and "+<1m" or "now" end
-  local amount, unit
-  if seconds < 3600 then amount, unit = math.floor(seconds / 60), "m"
-  elseif seconds < 86400 then amount, unit = math.floor(seconds / 3600), "h"
-  elseif seconds < 30 * 86400 then amount, unit = math.floor(seconds / 86400), "d"
-  elseif seconds < 365 * 86400 then amount, unit = math.floor(seconds / (30 * 86400)), "mo"
-  else amount, unit = math.floor(seconds / (365 * 86400)), "y" end
-  local label = tostring(math.max(1, amount)) .. unit
-  return future and ("+" .. label) or label
-end
+local relative_time = core.relative_time
 
 function M.pick_replies(replies, target, services, agent_title, conversation, state_home, picker_opts)
   picker_opts = picker_opts or {}
@@ -785,12 +740,35 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       end
     end
   end
+  -- The adapter reports how many replies are older than your newest typed
+  -- message. Rows run newest first from row 3, so reply i sits at row 3 + #replies - i.
+  local last_message_ns = vim.api.nvim_create_namespace("rex-annotate-picker-last-message")
+  local last_message_mark
+  local last_message = picker_opts.last_message
+  if type(last_message) == "table" and type(last_message.afterReplies) == "number"
+      and last_message.afterReplies >= 0 and last_message.afterReplies % 1 == 0 then
+    local after = math.min(last_message.afterReplies, #replies)
+    local age = relative_time(last_message.timestamp)
+    last_message_mark = after == 0 and { row = #lines, above = false } or { row = 3 + #replies - after, above = true }
+    last_message_mark.label = "── Your last message" .. (age ~= "?" and (" · " .. age) or "") .. " ──"
+  end
+  local function apply_last_message()
+    if not last_message_mark then return end
+    vim.api.nvim_buf_clear_namespace(buf, last_message_ns, 0, -1)
+    vim.api.nvim_buf_set_extmark(buf, last_message_ns, last_message_mark.row - 1, 0, {
+      virt_lines = { { { last_message_mark.label, "Comment" } } },
+      virt_lines_above = last_message_mark.above,
+    })
+  end
+  apply_last_message()
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, buf)
   vim.wo[win].wrap = false
   vim.wo[win].number = false
   vim.wo[win].cursorline = true
-  vim.wo[win].winbar = statusline_text(heading) .. " %<· newest first · Enter opens reply"
+  local place = type(picker_opts.place) == "string" and picker_opts.place ~= ""
+    and (" %<· " .. statusline_text(picker_opts.place:gsub("[%c]", " ")) .. " · ") or " %<· "
+  vim.wo[win].winbar = statusline_text(heading) .. place .. "newest first · Enter opens reply"
   local drafts = core.reply_drafts(target.block_id, #replies, target.heading, target.strip_file_urls)
   local note_marks = vim.api.nvim_create_namespace("rex-annotate-picker-notes")
   local function note_count(count) return count .. (count == 1 and " note" or " notes") end
@@ -839,6 +817,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     vim.bo[buf].modifiable = false
     refresh_note_mark(row)
     if last_opened_row == row then apply_last_opened(row) end
+    if last_message_mark and last_message_mark.row == row then apply_last_message() end
   end
   local summary_job
   if target and target.summary then
@@ -997,6 +976,9 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       return true
     end
     local source_title = agent_title == "Pi" and "PI REPLY" or agent_title .. " REPLY"
+    if type(picker_opts.place) == "string" and picker_opts.place ~= "" then
+      source_title = source_title .. " · " .. picker_opts.place:gsub("[%c]", " ")
+    end
     picker.editor = M.open(reply.text, target, services, source_title, on_back, drafts, row - 2)
     return picker.editor
   end
@@ -1062,8 +1044,58 @@ local function api(method, args)
   return vim.json.decode(result.stdout)
 end
 
+-- The pane's folder, shown so a wrong target is easy to spot.
+local function pane_place(original)
+  local cwd = original and original.cwd
+  if type(cwd) ~= "string" or cwd == "" then return nil end
+  return vim.fn.fnamemodify(cwd, ":~")
+end
+
+local function detect_agent(target)
+  return core.identity(api("com.superlogical.terminal.process", {
+    session_id = target.session_id, block_id = target.block_id, args = vim.empty_dict(),
+  }))
+end
+
+-- The messages you typed in the target pane's conversation, for bookmarks tab 2.
+function M.load_messages(target)
+  local original = detect_agent(target)
+  if not original then error("No coding agent is running in this pane", 0) end
+  local response
+  if original.agent == "Pi" then
+    local ok, result = pcall(core.pi_request, target, original.pid, { op = "messages" })
+    if not ok and tostring(result):find("Unsupported Pi annotation request", 1, true) then
+      error("This Pi needs the updated rex-annotation bridge. Reload Pi when it is safe to clear session-only auth.", 0)
+    end
+    assert(ok, result)
+    response = result
+  else
+    response = core.agent_request(target, original, { op = "messages" })
+  end
+  assert(type(response.messages) == "table", "Agent adapter returned no message list")
+  return { agent = original.agent, place = pane_place(original), messages = response.messages,
+    truncated = response.truncated == true }
+end
+
+-- Opt-in launch record for diagnosing which pane an action targeted. IDs and labels only.
+local function write_debug(target)
+  local uv = vim.uv
+  local home = vim.env.XDG_STATE_HOME
+  if not home or home == "" then home = vim.fn.expand("~/.local/state") end
+  local directory = home .. "/rex-annotation"
+  vim.fn.mkdir(directory, "p", 448) -- 0700
+  local path = directory .. "/debug.log"
+  local fd = uv.fs_open(path, "a", 384) -- 0600
+  if not fd then return end
+  uv.fs_fchmod(fd, 384)
+  uv.fs_write(fd, vim.json.encode({ time = os.date("!%Y-%m-%dT%H:%M:%SZ"), mode = target.mode or "annotate",
+    launch = target.debug }) .. "\n")
+  uv.fs_close(fd)
+end
+
 function M.start(target)
   theme.apply()
+  if type(target.debug) == "table" then pcall(write_debug, target) end
   -- Covers q, :quit/:qa, and the startup-error screen, but only after any
   -- discard confirmation has allowed exit. Never steal deliberately moved focus.
   vim.api.nvim_create_autocmd("VimLeavePre", { once = true, callback = function()
@@ -1072,12 +1104,12 @@ function M.start(target)
   end })
   local ok, err = pcall(function()
     if target.mode == "bookmarks" then
-      dofile(directory .. "bookmarks_view.lua").start(target)
+      dofile(directory .. "bookmarks_view.lua").start(target, {
+        messages = function() return M.load_messages(target) end,
+      })
       return
     end
-    local original = core.identity(api("com.superlogical.terminal.process", {
-      session_id = target.session_id, block_id = target.block_id, args = vim.empty_dict(),
-    }))
+    local original = detect_agent(target)
     local pi_response, native_response
     local snapshot
     if original and original.agent == "Pi" then
@@ -1142,7 +1174,7 @@ function M.start(target)
       if target.render_markdown == nil then target.render_markdown = true end
       local auto_open = target.auto_open_latest ~= false
       local picker = M.pick_replies(response.replies, target, services, original.agent, response.sessionId, nil,
-        { show_preview = not auto_open })
+        { show_preview = not auto_open, last_message = response.lastMessage, place = pane_place(original) })
       if auto_open then
         picker.select(3)
       end

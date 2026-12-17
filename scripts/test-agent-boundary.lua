@@ -42,3 +42,14 @@ assert(observed[1] == "python3" and observed[2]:find("integrations/session_repli
 assert(observed[3] == "validate" and observed[5] == "codex")
 assert(observed[#observed] == "conversation")
 print("PASS native-session adapter uses explicit argv and the saved conversation identity")
+vim.system = function(command)
+  observed = command
+  return { wait = function() return { code = 0, stdout = '{"sessionId":"conversation","messages":[],"truncated":false}' } end }
+end
+response = core.agent_request(target, original, { op = "messages" })
+vim.system = system
+assert(response.messages and observed[3] == "messages", vim.inspect(observed))
+assert(not vim.tbl_contains(observed, "--include-prompts") and not vim.tbl_contains(observed, "--conversation"))
+local placed = core.identity({ foreground = { pid = 7, path = "/bin/codex", cwd = "/work/project" } })
+assert(placed.cwd == "/work/project", vim.inspect(placed))
+print("PASS the messages request reads the pane's typed messages and the identity keeps its folder")

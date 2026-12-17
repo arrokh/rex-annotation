@@ -62,10 +62,28 @@ local function local_target(ctx)
   if not local_mac and not remote_mac and not ios then
     error("Annotation supports local macOS or macOS/iOS clients connected through Tailscale", 0)
   end
+  -- iPad keeps its own tab by default: floating layers did not take typing there.
+  local ios_overlay = ios and plugin_opts.ios_placement == "overlay"
+  local debug_record
+  if plugin_opts.debug then
+    -- Read focus now: opening the view moves it. Labels and IDs only, no transcript text.
+    local view = call("session.view", { session_id = ctx.session_id })
+    local function window(id)
+      for _, item in ipairs(view.windows or {}) do if item.window_id == id then return item end end
+    end
+    local source_window, active = window(source.window_id), window(view.active_window_id)
+    debug_record = {
+      origin = ctx.origin, platform = platform, client_id = ctx.client_id, block_id = ctx.block_id,
+      block_label = source.label, source_window_id = source.window_id, source_tab = source_window and source_window.label,
+      active_window_id = view.active_window_id, active_tab = active and active.label,
+      focused_block_id = active and active.focused_block_id,
+    }
+  end
   return {
     session_id = ctx.session_id, block_id = ctx.block_id,
     window_id = source.window_id, client_id = ctx.client_id,
-    clipboard = local_mac or remote_mac, separate_tab = ios,
+    clipboard = local_mac or remote_mac, separate_tab = ios and not ios_overlay, ios = ios,
+    debug = debug_record,
     remote = ctx.server ~= nil and ctx.server ~= "",
     auto_open_latest = plugin_opts.auto_open_latest,
     heading = plugin_opts.heading,
@@ -115,6 +133,44 @@ rex --server "$1" cp -r "$tmp/rex-annotation" :.cache
   synced_servers[server_name] = true
 end
 
+local function holds(blocks, block_id)
+  for _, item in ipairs(blocks or {}) do
+    if item == block_id or (type(item) == "table" and item.block_id == block_id) then return true end
+  end
+  return false
+end
+
+-- Ask the client to show a tab; the server's view lists tabs in client order.
+local function goto_tab(view, window_id)
+  if not (rex.client and rex.client.queue) then return end
+  pcall(function()
+    for index, window in ipairs(view.windows or {}) do
+      if window.window_id == window_id then
+        rex.client.queue("client.tab.goto", { index = index })
+        break
+      end
+    end
+  end)
+end
+
+-- Bring back a view that is already open for this pane. Reopening would lose its unsent notes.
+local function focus_existing(ctx, block, target)
+  local view = call("session.view", { session_id = ctx.session_id })
+  local layer_id
+  for _, window in ipairs(view.windows or {}) do
+    for _, layer in ipairs(window.layers or {}) do
+      if layer.kind == "floating" and layer.layer_id and holds(layer.blocks, block.block_id) then layer_id = layer.layer_id end
+    end
+  end
+  if layer_id then
+    call("session.set_layer_state", { session_id = ctx.session_id, layer_id = layer_id, state = "normal", focus = true })
+  else
+    call("session.focus_block", { session_id = ctx.session_id, block_id = block.block_id })
+  end
+  if target.separate_tab then goto_tab(view, block.window_id) end
+  return { block_ids = { block.block_id }, window_id = block.window_id, layer_id = layer_id, existing = true }
+end
+
 local function open_panel(ctx, panel)
   local target = local_target(ctx)
   if panel.mode then target.mode = panel.mode end
@@ -125,7 +181,7 @@ local function open_panel(ctx, panel)
     local label = panel.block_label .. ": " .. ctx.block_id
     local blocks = call("session.list_blocks", { session_id = ctx.session_id }).blocks or {}
     for _, block in ipairs(blocks) do
-      if block.label == label then error("This pane already has a " .. panel.title:lower() .. " view; close it first", 0) end
+      if block.label == label then return focus_existing(ctx, block, target) end
     end
 
     local core_path = directory .. "annotate_core.lua"
@@ -170,7 +226,9 @@ local function open_panel(ctx, panel)
       placement = call("session.new_window", { session_id = ctx.session_id, window_label = panel.window_label,
         layout = layout, focus = true })
     else
-      local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target, plugin_opts.bounds)
+      local bounds_opt = plugin_opts.bounds
+      if target.ios and bounds_opt == nil then bounds_opt = { width = 1, height = 0.9 } end
+      local bounds = core.overlay_bounds(call("session.view", { session_id = ctx.session_id }), target, bounds_opt)
       placement = call("session.new_layer", { session_id = ctx.session_id, window_id = target.window_id,
         bounds = bounds, focus = true, layout = layout })
     end
@@ -191,14 +249,12 @@ local function open_panel(ctx, panel)
       -- If the client cannot switch, keep the tab open for manual selection.
       pcall(function()
         local view = call("session.view", { session_id = ctx.session_id })
-        if view.active_window_id ~= placement.window_id then return end
-        for index, window in ipairs(view.windows or {}) do
-          if window.window_id == placement.window_id then
-            rex.client.queue("client.tab.goto", { index = index })
-            break
-          end
-        end
+        if view.active_window_id == placement.window_id then goto_tab(view, placement.window_id) end
       end)
+    elseif target.ios then
+      -- new_layer focuses on the server; also raise it, which is the iPad's focus cue.
+      rex.call("session.set_layer_state", { session_id = ctx.session_id, layer_id = placement.layer_id,
+        state = "normal", focus = true })
     end
     return placement
   end)

@@ -43,6 +43,10 @@ only a new annotation pane, not a Pi reload.
 - `send`: explicitly send the annotation payload through `pi.sendUserMessage`.
   In the reply view or preview, **Ctrl+Enter sends immediately** and may start
   a model response. **Shift+Enter** only inserts a draft; capture does not send.
+- `messages`: the messages you typed on the active branch, for bookmarks tab 2.
+  It uses the same caps as the native adapters. `replies` also returns
+  `lastMessage`, which the reply list uses for its divider. An older bridge
+  lacks both: the divider is hidden and tab 2 asks you to reload Pi.
 - `snapshot` and `status`: bounded compatibility/read-only operations.
 
 Inserts and sends require the original Rex session/block/PID, the same Pi
