@@ -184,6 +184,15 @@ class NativeScopeTests(unittest.TestCase):
         self.assertEqual(native_scope._agent_path("/Users/test/.local/bin/agy.1796892061610026000.old"), "agy")
         self.assertEqual(native_scope._agent_path("/Users/test/.local/bin/agy (deleted)"), "agy")
         self.assertEqual(native_scope._agent_path("agy"), "agy")
+        self.assertEqual(
+            native_scope._recognized_agent({"last_exit": None, "foreground": {"pid": 42, "path": "/Users/test/.opencode/bin/opencode", "argv0": "opencode"}}),
+            "opencode",
+        )
+        self.assertEqual(
+            native_scope._recognized_agent({"last_exit": None, "foreground": {"pid": 42, "name": "opencode", "argv0": "opencode"}}),
+            "opencode",
+        )
+        self.assertEqual(native_scope._agent_path("/Users/test/.opencode/bin/opencode"), "opencode")
         self.assertIsNone(
             native_scope._recognized_agent({"last_exit": None, "foreground": {"pid": 42, "name": "zsh", "argv0": "-zsh"}})
         )

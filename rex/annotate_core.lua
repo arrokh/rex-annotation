@@ -256,6 +256,8 @@ function M.identity(process)
       or argv0_base == "agy" or argv0_base == "antigravity"
       or fallback_base == "agy" or fallback_base == "antigravity" then
     agent = "Antigravity"
+  elseif base == "opencode" or argv0_base == "opencode" or fallback_base == "opencode" then
+    agent = "OpenCode"
   elseif base:match("^node") and (argv0 == "pi" or script:match("/pi%-coding%-agent/dist/.*cli%.js$")) then
     agent = "Pi"
   end
@@ -301,6 +303,25 @@ function M.send(call, target, original, payload, pi_send, validate_session)
     return pi_send(payload)
   end
   if validate_session then validate_session() end
+  -- Atomic paste + Enter via com.superlogical.terminal.input (Rex >= 1.0.2-preview.1)
+  -- works regardless of bracketed paste mode and prevents state drift between them.
+  local input_ok, input_result = pcall(call, "com.superlogical.terminal.input", {
+    session_id = target.session_id,
+    block_id = target.block_id,
+    args = {
+      parts = {
+        { paste = payload },
+        { key = "enter" },
+      },
+    },
+  })
+  if input_ok then return input_result end
+  local input_err = tostring(input_result)
+  if not (input_err:find("method not found", 1, true) and input_err:find('"input"', 1, true)) then
+    error(input_result, 0)
+  end
+  -- Older Rex servers without com.superlogical.terminal.input fall back to
+  -- bracketed paste + post-paste revalidation + Enter via block.event.
   local modes = call("com.superlogical.terminal.modes", args)
   local bracketed = false
   for _, mode in ipairs(modes.modes or {}) do
@@ -361,9 +382,9 @@ function M.pi_request(target, pid, request)
   return response
 end
 
--- Native Codex/Claude/Antigravity adapters read only an explicitly registered or PID-verified transcript.
+-- Native Codex/Claude/Antigravity/OpenCode adapters read only an explicitly registered or PID-verified transcript.
 function M.agent_request(target, original, request)
-  local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy" }
+  local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy", OpenCode = "opencode" }
   local agent = original and agents[original.agent]
   assert(agent, "No supported native transcript adapter")
   assert(request.op == "replies" or request.op == "validate", "Unsupported agent annotation request")

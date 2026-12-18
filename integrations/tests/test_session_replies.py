@@ -396,6 +396,111 @@ class SessionRepliesTests(unittest.TestCase):
         codex_with_prompts = replies._parse_transcript("codex", codex_path, CODEX_ID, include_prompts=True)
         self.assertTrue(any("prompt" in item for item in codex_with_prompts))
 
+    def test_opencode_v2_and_v1_extract_visible_replies_prompts_and_respect_revert(self):
+        import sqlite3
+
+        db_v2 = Path(self.temporary.name) / "opencode.db"
+        conn = sqlite3.connect(str(db_v2))
+        conn.executescript("""
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL,
+                title TEXT, revert TEXT, time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL, time_archived INTEGER
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+                seq INTEGER NOT NULL, time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL, data TEXT NOT NULL
+            );
+            CREATE TABLE session_part (
+                message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL, time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY (message_id, ordinal)
+            );
+        """)
+        sid = "ses_test_v2"
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?, NULL, ?, ?, ?, 1000, 5000, NULL)",
+            (sid, "/tmp/work", "LinkedIn outreach", json.dumps({"messageID": "msg_reverted"})),
+        )
+        conn.executemany(
+            "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("msg_u1", sid, "user", 1, 1797530641907, 1797530641907, json.dumps({"text": "Draft the SOP"})),
+                ("msg_a1_tool", sid, "assistant", 2, 1797530642000, 1797530642000, json.dumps({"content": []})),
+                ("msg_a1_text", sid, "assistant", 3, 1797530644595, 1797530644595, json.dumps({"content": []})),
+                ("msg_u2", sid, "user", 4, 1797530650000, 1797530650000, json.dumps({"text": "Inline legacy turn"})),
+                ("msg_a2_inline", sid, "assistant", 5, 1797530651000, 1797530651000,
+                 json.dumps({"content": [{"type": "reasoning", "text": "hidden"}, {"type": "text", "text": "Inline reply"}]})),
+                ("msg_reverted", sid, "assistant", 6, 1797530660000, 1797530660000,
+                 json.dumps({"content": [{"type": "text", "text": "Should be excluded by revert"}]})),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("msg_a1_tool", sid, 0, "reasoning", 1797530642000, 1797530642000, json.dumps({"type": "reasoning", "text": "thinking"})),
+                ("msg_a1_tool", sid, 1, "tool", 1797530642100, 1797530642100, json.dumps({"type": "tool", "name": "read"})),
+                ("msg_a1_text", sid, 0, "reasoning", 1797530644500, 1797530644500, json.dumps({"type": "reasoning", "text": "plan"})),
+                ("msg_a1_text", sid, 1, "text", 1797530644595, 1797530644595, json.dumps({"type": "text", "text": "First\r\nReply"})),
+                ("msg_a1_text", sid, 2, "text", 1797530644596, 1797530644596, json.dumps({"type": "text", "text": "Ignored", "ignored": True})),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        parsed = replies._parse_transcript("opencode", str(db_v2), sid, include_prompts=True)
+        self.assertEqual([r["id"] for r in parsed], ["msg_a1_text", "msg_a2_inline"])
+        self.assertEqual(parsed[0]["text"], "First\nReply")
+        self.assertEqual(parsed[0]["prompt"], "Draft the SOP")
+        self.assertEqual(parsed[0]["timestamp"], "2026-12-17T18:04:04.595Z")
+        self.assertEqual(parsed[1]["text"], "Inline reply")
+        self.assertEqual(parsed[1]["prompt"], "Inline legacy turn")
+
+        # OpenCode v1 schema fallback
+        db_v1 = Path(self.temporary.name) / "opencode_v1.db"
+        conn = sqlite3.connect(str(db_v1))
+        conn.executescript("""
+            CREATE TABLE session (
+                id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL,
+                title TEXT NOT NULL, revert TEXT, time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL, time_archived INTEGER
+            );
+            CREATE TABLE message (
+                id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+            );
+            CREATE TABLE part (
+                id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
+            );
+        """)
+        sid1 = "ses_test_v1"
+        conn.execute("INSERT INTO session VALUES (?, NULL, ?, ?, NULL, 1000, 2000, NULL)", (sid1, "/tmp/work", "Legacy"))
+        conn.executemany(
+            "INSERT INTO message VALUES (?, ?, ?, ?, ?)",
+            [
+                ("m1", sid1, 1788135780000, 1788135780000, json.dumps({"role": "user"})),
+                ("m2", sid1, 1788135780619, 1788135780703, json.dumps({"role": "assistant"})),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("p1", "m1", sid1, 1788135780000, 1788135780000, json.dumps({"type": "text", "text": "Hello v1"})),
+                ("p2", "m2", sid1, 1788135780619, 1788135780703, json.dumps({"type": "text", "text": "V1 answer"})),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        parsed_v1 = replies._parse_transcript("opencode", str(db_v1), sid1, include_prompts=True)
+        self.assertEqual(len(parsed_v1), 1)
+        self.assertEqual(parsed_v1[0]["id"], "m2")
+        self.assertEqual(parsed_v1[0]["text"], "V1 answer")
+        self.assertEqual(parsed_v1[0]["prompt"], "Hello v1")
+
     def test_cli_stale_binding_returns_actionable_error(self):
         path = self.transcript_copy("claude_session.jsonl")
         self.register("claude", path, CLAUDE_ID)

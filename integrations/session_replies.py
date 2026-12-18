@@ -841,11 +841,224 @@ def _agy_replies(path: Path, conversation_id: str, data: bytes,
     return [reply for _, _, reply in replies_with_order]
 
 
+def _ms_to_iso(value: Any) -> Optional[str]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    try:
+        dt = _datetime.datetime.fromtimestamp(float(value) / 1000.0, tz=_datetime.timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "{:03d}Z".format(dt.microsecond // 1000)
+
+
+def _opencode_replies(path: Path, conversation_id: str,
+                      include_prompts: bool = False) -> List[Dict[str, str]]:
+    import sqlite3
+    from urllib.parse import quote
+
+    try:
+        resolved = path.expanduser().resolve(strict=True)
+        info = resolved.stat()
+    except OSError as error:
+        raise ReplyError("OpenCode database is unavailable: {}".format(error))
+    if resolved.suffix != ".db" or not stat.S_ISREG(info.st_mode):
+        raise ReplyError("OpenCode database must be a regular .db file")
+    if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+        raise ReplyError("OpenCode database is not owned by this user")
+
+    try:
+        conn = sqlite3.connect("file:{}?mode=ro".format(quote(str(resolved), safe="/:")), uri=True, timeout=1.0)
+    except sqlite3.Error as error:
+        raise ReplyError("cannot open OpenCode database: {}".format(error))
+
+    def _revert_message_id(raw_revert: Any) -> Optional[str]:
+        if not isinstance(raw_revert, str) or not raw_revert.strip():
+            return None
+        try:
+            parsed = json.loads(raw_revert)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(parsed, dict):
+            mid = parsed.get("messageID")
+            if isinstance(mid, str) and mid:
+                return mid
+        return None
+
+    def _extract_visible_parts(items: List[Dict[str, Any]]) -> str:
+        blocks = []
+        for item in items:
+            if not isinstance(item, dict) or item.get("type") != "text":
+                continue
+            if item.get("synthetic") is True or item.get("ignored") is True:
+                continue
+            text_val = item.get("text")
+            if isinstance(text_val, str) and text_val.strip():
+                normalized = text_val.replace("\r\n", "\n").replace("\r", "\n")
+                cleaned = _clean_visible_text(normalized)
+                if cleaned.strip():
+                    blocks.append(cleaned)
+        return "\n\n".join(blocks)
+
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "session_v2" in tables and "session_message" in tables:
+            row = conn.execute(
+                "SELECT id, revert FROM session_v2 WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+            if row is not None:
+                revert_id = _revert_message_id(row[1])
+                revert_seq = None
+                if revert_id:
+                    rev_row = conn.execute(
+                        "SELECT seq FROM session_message WHERE session_id = ? AND id = ?",
+                        (conversation_id, revert_id),
+                    ).fetchone()
+                    if rev_row is not None:
+                        revert_seq = rev_row[0]
+                if revert_seq is not None:
+                    msg_rows = conn.execute(
+                        "SELECT id, type, seq, time_created, data FROM session_message "
+                        "WHERE session_id = ? AND type IN ('user', 'assistant') AND seq < ? "
+                        "ORDER BY seq DESC, time_created DESC, id DESC LIMIT ?",
+                        (conversation_id, revert_seq, MAX_TRANSCRIPT_ENTRIES),
+                    ).fetchall()
+                else:
+                    msg_rows = conn.execute(
+                        "SELECT id, type, seq, time_created, data FROM session_message "
+                        "WHERE session_id = ? AND type IN ('user', 'assistant') "
+                        "ORDER BY seq DESC, time_created DESC, id DESC LIMIT ?",
+                        (conversation_id, MAX_TRANSCRIPT_ENTRIES),
+                    ).fetchall()
+                msg_rows.reverse()
+
+                parts_by_msg: Dict[str, List[Dict[str, Any]]] = {}
+                assistant_ids = [r[0] for r in msg_rows if r[1] == "assistant"]
+                if assistant_ids and "session_part" in tables:
+                    for offset in range(0, len(assistant_ids), 500):
+                        chunk = assistant_ids[offset:offset + 500]
+                        placeholders = ",".join("?" for _ in chunk)
+                        part_rows = conn.execute(
+                            "SELECT message_id, type, data FROM session_part "
+                            "WHERE session_id = ? AND message_id IN ({}) "
+                            "ORDER BY message_id, ordinal ASC".format(placeholders),
+                            [conversation_id, *chunk],
+                        ).fetchall()
+                        for mid, ptype, pdata in part_rows:
+                            parts_by_msg.setdefault(mid, [])
+                            if ptype != "text" or not isinstance(pdata, str):
+                                continue
+                            try:
+                                parsed_part = json.loads(pdata)
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(parsed_part, dict):
+                                parts_by_msg[mid].append(parsed_part)
+
+                replies_with_order = []
+                last_prompt = None
+                for order, (mid, mtype, _seq, time_created, raw_data) in enumerate(msg_rows):
+                    try:
+                        mdata = json.loads(raw_data) if isinstance(raw_data, str) else {}
+                    except json.JSONDecodeError:
+                        mdata = {}
+                    if not isinstance(mdata, dict):
+                        mdata = {}
+                    if mtype == "user":
+                        if include_prompts:
+                            last_prompt = _clean_prompt_snippet(mdata.get("text"))
+                        continue
+                    if mid in parts_by_msg:
+                        text = _extract_visible_parts(parts_by_msg[mid])
+                    else:
+                        inline_content = mdata.get("content")
+                        text = _extract_visible_parts(inline_content) if isinstance(inline_content, list) else ""
+                    if not text.strip():
+                        continue
+                    timestamp = _ms_to_iso(time_created)
+                    item = _make_reply(mid, timestamp, text, order)
+                    if include_prompts and last_prompt:
+                        item[2]["prompt"] = last_prompt
+                    replies_with_order.append(item)
+                replies_with_order.sort(key=lambda item: (item[0], item[1]))
+                return [reply for _, _, reply in replies_with_order]
+
+        if "session" in tables and "message" in tables and "part" in tables:
+            row = conn.execute(
+                "SELECT id, revert FROM session WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+            if row is not None:
+                revert_id = _revert_message_id(row[1])
+                msg_rows = conn.execute(
+                    "SELECT id, time_created, data FROM message "
+                    "WHERE session_id = ? ORDER BY time_created ASC, id ASC LIMIT ?",
+                    (conversation_id, MAX_TRANSCRIPT_ENTRIES),
+                ).fetchall()
+                if revert_id:
+                    trimmed = []
+                    for msg_row in msg_rows:
+                        if msg_row[0] == revert_id:
+                            break
+                        trimmed.append(msg_row)
+                    msg_rows = trimmed
+                part_rows = conn.execute(
+                    "SELECT message_id, data FROM part WHERE session_id = ? ORDER BY time_created ASC, id ASC",
+                    (conversation_id,),
+                ).fetchall()
+                parts_by_msg: Dict[str, List[Dict[str, Any]]] = {}
+                for mid, pdata in part_rows:
+                    if not isinstance(pdata, str):
+                        continue
+                    try:
+                        parsed_part = json.loads(pdata)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed_part, dict):
+                        parts_by_msg.setdefault(mid, []).append(parsed_part)
+                replies_with_order = []
+                last_prompt = None
+                for order, (mid, time_created, raw_data) in enumerate(msg_rows):
+                    try:
+                        mdata = json.loads(raw_data) if isinstance(raw_data, str) else {}
+                    except json.JSONDecodeError:
+                        mdata = {}
+                    role = mdata.get("role") if isinstance(mdata, dict) else None
+                    if role == "user":
+                        if include_prompts:
+                            user_text = _extract_visible_parts(parts_by_msg.get(mid, []))
+                            last_prompt = _clean_prompt_snippet(user_text)
+                        continue
+                    if role != "assistant":
+                        continue
+                    text = _extract_visible_parts(parts_by_msg.get(mid, []))
+                    if not text.strip():
+                        continue
+                    timestamp = _ms_to_iso(time_created)
+                    item = _make_reply(mid, timestamp, text, order)
+                    if include_prompts and last_prompt:
+                        item[2]["prompt"] = last_prompt
+                    replies_with_order.append(item)
+                replies_with_order.sort(key=lambda item: (item[0], item[1]))
+                return [reply for _, _, reply in replies_with_order]
+
+        raise ReplyError("OpenCode session {} not found in database".format(conversation_id))
+    except sqlite3.Error as error:
+        raise ReplyError("cannot read OpenCode session {}: {}".format(conversation_id, error))
+    finally:
+        conn.close()
+
+
 def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
                       include_prompts: bool = False) -> List[Dict[str, str]]:
-    if agent not in ("claude", "codex", "agy"):
+    if agent not in ("claude", "codex", "agy", "opencode"):
         raise ReplyError("unsupported agent: " + agent)
     path = Path(transcript_path)
+    if agent == "opencode":
+        return _opencode_replies(path, conversation_id, include_prompts=include_prompts)
     data, truncated_prefix = _open_transcript(transcript_path, agent)
     if agent == "claude":
         return _claude_replies(path, conversation_id, data, truncated_prefix, include_prompts=include_prompts)
@@ -864,12 +1077,13 @@ def register_binding(
     allow_pending: bool = False,
     native_child_pid: Optional[int] = None,
 ) -> Dict[str, Any]:
-    if agent not in ("codex", "claude", "agy"):
-        raise ReplyError("agent must be codex, claude, or agy")
+    if agent not in ("codex", "claude", "agy", "opencode"):
+        raise ReplyError("agent must be codex, claude, agy, or opencode")
     rex_session = _require_token(rex_session, "Rex session id")
     rex_block = _require_token(rex_block, "Rex block id")
     conversation_id = _require_token(conversation_id, "conversation id")
     transcript_path = _require_token(transcript_path, "transcript path", 4096)
+    expected_suffix = ".db" if agent == "opencode" else ".jsonl"
     source = Path(transcript_path).expanduser()
     if not source.is_absolute():
         raise ReplyError("transcript path must be absolute")
@@ -878,13 +1092,13 @@ def register_binding(
         source = source.resolve(strict=True)
         info = source.stat()
     except FileNotFoundError as error:
-        if not allow_pending or source.suffix != ".jsonl":
+        if not allow_pending or source.suffix != expected_suffix:
             raise ReplyError("transcript path is unavailable: {}".format(error))
         source, info, pending = source.resolve(strict=False), None, True
     except OSError as error:
         raise ReplyError("transcript path is unavailable: {}".format(error))
-    if source.suffix != ".jsonl" or (info is not None and not stat.S_ISREG(info.st_mode)):
-        raise ReplyError("transcript path must identify a regular .jsonl file")
+    if source.suffix != expected_suffix or (info is not None and not stat.S_ISREG(info.st_mode)):
+        raise ReplyError("transcript path must identify a regular {} file".format(expected_suffix))
     if info is not None and hasattr(os, "geteuid") and info.st_uid != os.geteuid():
         raise ReplyError("transcript is not owned by this user")
 
@@ -1073,8 +1287,50 @@ def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Pa
     return current_path, current
 
 
+def _recover_opencode_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Path, Dict[str, Any]]:
+    """Bind the active OpenCode session open by this pane's exact foreground opencode PID."""
+    import native_scope
+
+    process = native_scope._run_rex_process(rex_session, rex_block)
+    if native_scope._recognized_agent(process) != "opencode" or native_scope._foreground_pid(process) != pid:
+        raise ReplyError("Rex foreground OpenCode process changed; refusing transcript recovery")
+    info = native_scope._process_info(pid)
+    start_identity = _process_start_identity(pid)
+    if native_scope._agent_path(info.path) != "opencode" or info.start_identity != start_identity:
+        raise ReplyError("foreground OpenCode process identity changed; refusing transcript recovery")
+
+    foreground = process.get("foreground") if isinstance(process.get("foreground"), dict) else {}
+    foreground_cwd = foreground.get("cwd") if isinstance(foreground.get("cwd"), str) else None
+    conversation_id, db_path = native_scope._resolve_opencode_session(pid, rex_session, rex_block, foreground_cwd)
+    db_resolved = Path(db_path).resolve(strict=True)
+    _parse_transcript("opencode", str(db_resolved), conversation_id)
+
+    if _process_start_identity(pid) != start_identity:
+        raise ReplyError("foreground OpenCode process changed during transcript recovery")
+    rechecked_id, rechecked_db = native_scope._resolve_opencode_session(pid, rex_session, rex_block, foreground_cwd)
+    if rechecked_id != conversation_id or Path(rechecked_db).resolve(strict=True) != db_resolved:
+        raise ReplyError("foreground OpenCode session changed during transcript recovery")
+    process = native_scope._run_rex_process(rex_session, rex_block)
+    if native_scope._recognized_agent(process) != "opencode" or native_scope._foreground_pid(process) != pid:
+        raise ReplyError("Rex foreground OpenCode process changed during transcript recovery")
+
+    record = register_binding("opencode", pid, rex_session, rex_block, conversation_id, str(db_resolved))
+    binding_path = _binding_path(_state_directory(), pid, start_identity)
+    current_path, current = _current_binding(pid, "opencode", rex_session, rex_block)
+    if current_path != binding_path or current != record or current.get("conversation_id") != conversation_id:
+        raise ReplyError("OpenCode binding changed during transcript recovery")
+    return current_path, current
+
+
 def _current_or_recover_binding(pid: int, agent: str, rex_session: str, rex_block: str,
                                 allow_refresh: bool = False) -> Tuple[Path, Dict[str, Any]]:
+    if agent == "opencode":
+        try:
+            return _recover_opencode_binding(pid, rex_session, rex_block)
+        except ReplyError as error:
+            if not str(error).startswith("no active OpenCode session"):
+                raise
+            return _current_binding(pid, agent, rex_session, rex_block)
     if agent == "agy":
         if allow_refresh:
             try:
@@ -1234,11 +1490,11 @@ def _env_token(name: str) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Read oldest-first Rex assistant replies from an exact Codex, Claude, or Antigravity session.")
+    parser = argparse.ArgumentParser(description="Read oldest-first Rex assistant replies from an exact Codex, Claude, Antigravity, or OpenCode session.")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command in ("replies", "validate"):
         sub = subparsers.add_parser(command)
-        sub.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
+        sub.add_argument("--agent", choices=("codex", "claude", "agy", "opencode"), required=True)
         sub.add_argument("--pid", type=int, required=True)
         sub.add_argument("--session", required=True, dest="rex_session")
         sub.add_argument("--block", required=True, dest="rex_block")
@@ -1247,14 +1503,14 @@ def _parser() -> argparse.ArgumentParser:
         else:
             sub.add_argument("--include-prompts", action="store_true", dest="include_prompts")
     register = subparsers.add_parser("register")
-    register.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
+    register.add_argument("--agent", choices=("codex", "claude", "agy", "opencode"), required=True)
     register.add_argument("--pid", type=int, required=True)
     register.add_argument("--session", required=True, dest="rex_session")
     register.add_argument("--block", required=True, dest="rex_block")
     register.add_argument("--conversation", required=True, dest="conversation_id")
     register.add_argument("--transcript", required=True, dest="transcript_path")
     unregister = subparsers.add_parser("unregister")
-    unregister.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
+    unregister.add_argument("--agent", choices=("codex", "claude", "agy", "opencode"), required=True)
     unregister.add_argument("--pid", type=int, required=True)
     unregister.add_argument("--session", required=True, dest="rex_session")
     unregister.add_argument("--block", required=True, dest="rex_block")
