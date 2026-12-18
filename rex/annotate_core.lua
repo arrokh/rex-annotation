@@ -256,6 +256,8 @@ function M.identity(process)
       or argv0_base == "agy" or argv0_base == "antigravity"
       or fallback_base == "agy" or fallback_base == "antigravity" then
     agent = "Antigravity"
+  elseif base == "opencode" or argv0_base == "opencode" or fallback_base == "opencode" then
+    agent = "OpenCode"
   elseif base:match("^node") and (argv0 == "pi" or script:match("/pi%-coding%-agent/dist/.*cli%.js$")) then
     agent = "Pi"
   end
@@ -380,9 +382,9 @@ function M.pi_request(target, pid, request)
   return response
 end
 
--- Native Codex/Claude/Antigravity adapters read only an explicitly registered or PID-verified transcript.
+-- Native Codex/Claude/Antigravity/OpenCode adapters read only an explicitly registered or PID-verified transcript.
 function M.agent_request(target, original, request)
-  local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy" }
+  local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy", OpenCode = "opencode" }
   local agent = original and agents[original.agent]
   assert(agent, "No supported native transcript adapter")
   assert(request.op == "replies" or request.op == "validate", "Unsupported agent annotation request")

@@ -542,6 +542,220 @@ def _run_rex_process(session: str, block: str) -> Dict[str, Any]:
     return _run_rex_query(["block", "call", "-s", session, "-b", block, "process"])
 
 
+def _run_rex_title(session: str, block: str) -> Dict[str, Any]:
+    return _run_rex_query(["block", "call", "-s", session, "-b", block, "title"])
+
+
+def _opencode_data_dir() -> str:
+    override = os.environ.get("OPENCODE_DATA_DIR")
+    if override:
+        return os.path.expanduser(override)
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    base = os.path.expanduser(xdg_data) if xdg_data else os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "opencode")
+
+
+def _opencode_state_dir() -> str:
+    override = os.environ.get("OPENCODE_STATE_DIR")
+    if override:
+        return os.path.expanduser(override)
+    xdg_state = os.environ.get("XDG_STATE_HOME")
+    base = os.path.expanduser(xdg_state) if xdg_state else os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "opencode")
+
+
+def _opencode_db_path() -> Optional[str]:
+    candidate = os.path.join(_opencode_data_dir(), "opencode.db")
+    try:
+        resolved = os.path.realpath(candidate)
+        info = os.stat(resolved)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        return None
+    return resolved
+
+
+def _opencode_title_text(title_info: Dict[str, Any], pid: int) -> Optional[str]:
+    if not isinstance(title_info, dict):
+        return None
+    owner = title_info.get("owner")
+    if not isinstance(owner, dict) or owner.get("pid") != pid:
+        return None
+    raw = title_info.get("title")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    for prefix in ("OC | ", "OpenCode - ", "OpenCode | "):
+        if cleaned.startswith(prefix):
+            value = cleaned[len(prefix):].strip()
+            return value if value and value != "OpenCode" else None
+    return None
+
+
+def _opencode_tabs_for_cwd(cwd: Optional[str]):
+    tabs_file = os.path.join(_opencode_state_dir(), "latest", "tui", "tabs.json")
+    try:
+        resolved = os.path.realpath(tabs_file)
+        info = os.stat(resolved)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > 1024 * 1024:
+            return [], []
+        with open(resolved, "r", encoding="utf-8") as stream:
+            data = json.loads(stream.read(1024 * 1024))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return [], []
+    if not isinstance(data, dict):
+        return [], []
+
+    def _valid_tabs(raw_list) -> List[Dict[str, str]]:
+        result = []
+        if not isinstance(raw_list, list):
+            return result
+        for entry in raw_list:
+            if not isinstance(entry, dict):
+                continue
+            sid = entry.get("sessionID")
+            title = entry.get("title")
+            if isinstance(sid, str) and sid.strip():
+                result.append({"sessionID": sid.strip(), "title": title.strip() if isinstance(title, str) else ""})
+        return result
+
+    cwd_tabs = []
+    cwd_map = data.get("cwd")
+    if isinstance(cwd, str) and cwd and isinstance(cwd_map, dict):
+        targets = {cwd}
+        try:
+            targets.add(os.path.realpath(cwd))
+        except OSError:
+            pass
+        seen_ids = set()
+        for key, entry in cwd_map.items():
+            if not isinstance(key, str) or not isinstance(entry, dict):
+                continue
+            key_matches = key in targets
+            if not key_matches:
+                try:
+                    key_matches = os.path.realpath(key) in targets
+                except OSError:
+                    key_matches = False
+            if key_matches:
+                for tab in _valid_tabs(entry.get("tabs")):
+                    if tab["sessionID"] not in seen_ids:
+                        seen_ids.add(tab["sessionID"])
+                        cwd_tabs.append(tab)
+
+    global_section = data.get("global")
+    global_tabs = _valid_tabs(global_section.get("tabs")) if isinstance(global_section, dict) else []
+    return cwd_tabs, global_tabs
+
+
+def _opencode_db_sessions(db_path: str, *, title: Optional[str] = None, cwd: Optional[str] = None) -> List[str]:
+    import sqlite3
+    from urllib.parse import quote
+
+    target_cwds = set()
+    if isinstance(cwd, str) and cwd:
+        target_cwds.add(cwd)
+        try:
+            target_cwds.add(os.path.realpath(cwd))
+        except OSError:
+            pass
+
+    def _matches_cwd(directory: Any) -> bool:
+        if not target_cwds:
+            return True
+        if not isinstance(directory, str) or not directory:
+            return False
+        if directory in target_cwds:
+            return True
+        try:
+            return os.path.realpath(directory) in target_cwds
+        except OSError:
+            return False
+
+    try:
+        conn = sqlite3.connect("file:{}?mode=ro".format(quote(db_path, safe="/:")), uri=True, timeout=1.0)
+    except sqlite3.Error as error:
+        raise ReplyError("cannot open OpenCode database: {}".format(error))
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        matched = []
+        for table in ("session_v2", "session"):
+            if table not in tables:
+                continue
+            if title is not None:
+                rows = conn.execute(
+                    "SELECT id, directory FROM {} WHERE parent_id IS NULL AND time_archived IS NULL AND title = ?".format(table),
+                    (title,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, directory FROM {} WHERE parent_id IS NULL AND time_archived IS NULL".format(table)
+                ).fetchall()
+            for sid, directory in rows:
+                if isinstance(sid, str) and sid and _matches_cwd(directory) and sid not in matched:
+                    matched.append(sid)
+            if matched:
+                break
+        return matched
+    except sqlite3.Error as error:
+        raise ReplyError("cannot query OpenCode sessions: {}".format(error))
+    finally:
+        conn.close()
+
+
+def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foreground_cwd: Optional[str]):
+    """Resolve the active OpenCode session for this exact foreground PID, failing closed on ambiguity."""
+    db_path = _opencode_db_path()
+    if not db_path:
+        raise ReplyError("no OpenCode database found; start an OpenCode session and retry")
+
+    try:
+        title_info = _run_rex_title(rex_session, rex_block)
+    except ReplyError:
+        title_info = {}
+    active_title = _opencode_title_text(title_info, pid)
+    cwd_tabs, global_tabs = _opencode_tabs_for_cwd(foreground_cwd)
+
+    if active_title:
+        for tab_group, label in ((cwd_tabs, "OpenCode tabs for this directory"), (global_tabs, "global OpenCode tabs")):
+            matched = sorted({tab["sessionID"] for tab in tab_group if tab.get("title") == active_title})
+            if len(matched) == 1:
+                return matched[0], db_path
+            if len(matched) > 1:
+                raise ReplyError("multiple {} match the active pane title; refusing to guess".format(label))
+        if foreground_cwd:
+            cwd_matches = _opencode_db_sessions(db_path, title=active_title, cwd=foreground_cwd)
+            if len(cwd_matches) == 1:
+                return cwd_matches[0], db_path
+            if len(cwd_matches) > 1:
+                raise ReplyError("multiple OpenCode sessions in this directory match the active pane title; refusing to guess")
+        all_matches = _opencode_db_sessions(db_path, title=active_title, cwd=None)
+        if len(all_matches) == 1:
+            return all_matches[0], db_path
+        if len(all_matches) > 1:
+            raise ReplyError("multiple OpenCode sessions match the active pane title; refusing to guess")
+        raise ReplyError("no OpenCode session matches the active pane title; start a turn and retry")
+
+    if cwd_tabs:
+        unique_tabs = sorted({tab["sessionID"] for tab in cwd_tabs})
+        if len(unique_tabs) == 1:
+            return unique_tabs[0], db_path
+        raise ReplyError("multiple OpenCode sessions are open for this directory; refusing to guess")
+
+    if foreground_cwd:
+        cwd_sessions = _opencode_db_sessions(db_path, cwd=foreground_cwd)
+        if len(cwd_sessions) == 1:
+            return cwd_sessions[0], db_path
+        if len(cwd_sessions) > 1:
+            raise ReplyError("multiple OpenCode sessions exist for this directory; refusing to guess")
+
+    raise ReplyError("no active OpenCode session found for this pane; start a turn and retry")
+
+
 def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
     executable = shutil.which("rex")
     if not executable:
@@ -631,6 +845,8 @@ def _recognized_agent(process: Dict[str, Any]) -> Optional[str]:
     argv0_base = _clean_executable_name(argv0.lstrip("-")) if isinstance(argv0, str) else ""
     if argv0_base in ("agy", "antigravity"):
         return "agy"
+    if argv0_base == "opencode":
+        return "opencode"
     if not path:
         if argv0_base == "cux":
             return "claude"
@@ -668,7 +884,7 @@ def _positive_pid(value: str) -> int:
 def resolve_scope(agent: str, environ: Optional[Dict[str, str]] = None,
                   hook_pid: Optional[int] = None):
     """Resolve the foreground owner and any CUX-managed native Claude child."""
-    if agent not in ("codex", "claude", "agy"):
+    if agent not in ("codex", "claude", "agy", "opencode"):
         raise ReplyError("unsupported native agent")
     env = os.environ if environ is None else environ
     if not env.get("REX_BLOCK"):
@@ -764,4 +980,6 @@ def _agent_path(path: str) -> Optional[str]:
         return "claude"
     if base in ("agy", "antigravity"):
         return "agy"
+    if base == "opencode":
+        return "opencode"
     return None
