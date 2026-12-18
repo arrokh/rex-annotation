@@ -744,6 +744,39 @@ def _claude_text(content: Any) -> Optional[str]:
     return None
 
 
+CLAUDE_COMMAND_NAME = re.compile(r"<command-name>\s*(/[^<\s]+)\s*</command-name>")
+CLAUDE_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+
+
+def _claude_command_text(raw: Any) -> Optional[str]:
+    """'/name text' for a slash-command record, or None when the record is not one."""
+    if not isinstance(raw, str) or not raw.lstrip().startswith(("<command-message>", "<command-name>")):
+        return None
+    name = CLAUDE_COMMAND_NAME.search(raw)
+    if not name:
+        return None
+    args = CLAUDE_COMMAND_ARGS.search(raw)
+    args = args.group(1).strip() if args else ""
+    return name.group(1) + (" " + args if args else "")
+
+
+def _claude_commands_sent(entries: List[Dict[str, Any]]) -> Set[str]:
+    """Slash commands the agent received: Claude Code follows each with its expanded
+    instructions (isMeta). A built-in local command gets <local-command-stdout> instead."""
+    expanded, local = set(), set()
+    for entry in entries:
+        parent = entry.get("parentUuid")
+        if entry.get("type") != "user" or not isinstance(parent, str):
+            continue
+        message = entry.get("message")
+        text = _claude_text(message.get("content")) if isinstance(message, dict) else None
+        if isinstance(text, str) and text.lstrip().startswith("<local-command-"):
+            local.add(parent)
+        elif entry.get("isMeta"):
+            expanded.add(parent)
+    return expanded - local
+
+
 def _claude_reaches_active(entry: Dict[str, Any], by_uuid: Dict[str, Dict[str, Any]], active: Set[str]) -> bool:
     """Follow an attachment's parent links to the nearest conversation record."""
     seen = set()
@@ -781,6 +814,7 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
     used_ids = set()
     last_prompt = None
     by_uuid = {entry["uuid"]: entry for entry in entries if isinstance(entry.get("uuid"), str)}
+    commands_sent = _claude_commands_sent(entries) if include_prompts or messages is not None else set()
     for order, entry in enumerate(entries):
         if ((include_prompts or messages is not None) and entry.get("type") == "attachment"
                 and _claude_main_entry(entry) and _claude_reaches_active(entry, by_uuid, active_message_ids)):
@@ -795,7 +829,11 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
                 and not entry.get("isVisibleInTranscriptOnly")):
             msg = entry.get("message")
             if isinstance(msg, dict) and msg.get("role") == "user" and not msg.get("isMeta"):
-                typed = _typed_message_text("claude", _claude_text(msg.get("content")))
+                raw = _claude_text(msg.get("content"))
+                command = _claude_command_text(raw)
+                if command is not None:  # Count a slash command only when the agent received it.
+                    raw = command if entry.get("uuid") in commands_sent else None
+                typed = _typed_message_text("claude", raw)
                 if typed:
                     last_prompt = _clean_prompt_snippet(typed) or last_prompt
                     _record_message(messages, entry.get("uuid"), entry.get("timestamp"), typed, order)

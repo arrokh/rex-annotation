@@ -460,6 +460,26 @@ class SessionRepliesTests(unittest.TestCase):
         ])
         self.assertEqual(last, {"id": "typed-3", "timestamp": "2026-01-02T03:04:11.000Z", "afterReplies": 3})
 
+    def test_claude_slash_commands_sent_to_the_agent_count_as_messages(self):
+        # Shapes from Claude Code transcripts: a command the agent receives is followed by its
+        # expanded instructions (isMeta); a built-in local command by <local-command-stdout>.
+        path = self.claude_rows([
+            dict(self.claude_user("<command-message>implement</command-message>\n<command-name>/implement</command-name>\n"
+                                  "<command-args>the plan,\nand verify it</command-args>"), uuid="cmd-1"),
+            self.claude_user("Instructions for the implement skill", isMeta=True),
+            self.claude_assistant("Implemented."),
+            dict(self.claude_user("<command-message>review</command-message>\n<command-name>/review</command-name>"), uuid="cmd-2"),
+            self.claude_user("Instructions for the review skill", isMeta=True),
+            self.claude_assistant("Reviewed."),
+            self.claude_user("<command-name>/model</command-name>\n<command-message>model</command-message>\n"
+                             "<command-args>opus</command-args>"),
+            self.claude_user("<local-command-stdout>Set model to opus</local-command-stdout>"),
+        ])
+        _, messages, last = replies.read_conversation("claude", path, CLAUDE_ID)
+        self.assertEqual([(item["id"], item["text"]) for item in messages],
+                         [("cmd-1", "/implement the plan,\nand verify it"), ("cmd-2", "/review")])
+        self.assertEqual((last["id"], last["afterReplies"]), ("cmd-2", 1))
+
     def test_last_message_counts_only_replies_older_than_it(self):
         path = self.claude_rows([
             dict(self.claude_user("Start"), uuid="typed-1"),

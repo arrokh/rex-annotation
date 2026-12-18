@@ -24,6 +24,9 @@
    long ago you sent it, such as `── Your last message · 5m ──`. It sits at the
    top when the agent has not answered yet. Agent-inserted text, such as task
    notifications, slash-command output, and interrupt markers, does not count.
+   In Claude Code, a slash command the agent receives, such as a skill, counts
+   and is shown as you typed it (`/implement the plan`). Built-in commands
+   that run locally, such as `/model` or `/clear`, do not count.
    The list's title bar shows the pane's folder, so you can check the target.
 4. Select a quote with `v` or `V`, then **Enter** to write a comment. Without a
    selection, Enter uses the current logical line, including a hard newline
