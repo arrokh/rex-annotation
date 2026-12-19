@@ -1110,7 +1110,7 @@ function M.refocus_ios(target, block)
     rex_call("client.perform", { client_id = target.client_id, action = "session.select",
       args = { session_id = target.session_id, window_id = target.window_id }, timeout_ms = 3000 }, function() end)
   end
-  vim.defer_fn(function()
+  local function check(take_back)
     rex_call("session.view", { session_id = target.session_id }, function(result)
       if result.code ~= 0 then return end
       local ok, view = pcall(vim.json.decode, result.stdout)
@@ -1119,7 +1119,7 @@ function M.refocus_ios(target, block)
         if window.window_id == target.window_id then
           if window.focused_block_id == block then
             show_tab()
-          elseif window.focused_block_id == target.block_id then
+          elseif take_back and window.focused_block_id == target.block_id then
             -- The app moved focus back to the source pane; give it to this pane again first.
             rex_call("session.focus_block", { session_id = target.session_id, block_id = block }, function(focused)
               if focused.code == 0 then show_tab() end
@@ -1128,7 +1128,11 @@ function M.refocus_ios(target, block)
         end
       end
     end)
-  end, 300)
+  end
+  vim.defer_fn(function() check(true) end, 300)
+  -- A slow palette close can still take the keyboard after the first check, so ask once more.
+  -- By then a move to the source pane may be yours, so this check never takes focus back.
+  vim.defer_fn(function() check(false) end, 1200)
 end
 
 function M.start(target)

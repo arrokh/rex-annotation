@@ -1145,8 +1145,8 @@ end)
 
 test("an iPad overlay asks the app to show its tab again once it runs, unless focus moved on", function()
   local old_system, old_defer = vim.system, vim.defer_fn
-  local calls, focused, active = {}, "block:overlay", "window:source"
-  vim.defer_fn = function(fn) fn() end
+  local calls, timers, focused, active = {}, {}, "block:overlay", "window:source"
+  vim.defer_fn = function(fn, delay) timers[#timers + 1] = { fn = fn, delay = delay } end
   vim.system = function(command, options, on_exit)
     local method = command[6]
     calls[#calls + 1] = { method, vim.json.decode(options.stdin) }
@@ -1161,27 +1161,35 @@ test("an iPad overlay asks the app to show its tab again once it runs, unless fo
     local view = dofile(root .. "annotate_view.lua")
     local target = { ios = true, separate_tab = false, session_id = "session:test", window_id = "window:source",
       block_id = "block:source", client_id = "client:ipad" }
+    -- Runs both delayed checks in turn and returns the Rex methods each one called.
     local function run()
-      calls = {}
+      timers = {}
       view.refocus_ios(target, "block:overlay")
-      vim.wait(200, function() return false end)
-      return vim.tbl_map(function(call) return call[1] end, calls)
+      local checks = {}
+      for _, timer in ipairs(timers) do
+        calls = {}
+        timer.fn()
+        vim.wait(100, function() return false end)
+        checks[#checks + 1] = vim.tbl_map(function(call) return call[1] end, calls)
+      end
+      return checks
     end
     local select = { client_id = "client:ipad", action = "session.select",
       args = { session_id = "session:test", window_id = "window:source" }, timeout_ms = 3000 }
 
-    eq({ "session.view", "client.perform" }, run()) -- Focus is on the new pane: show the tab again.
+    -- Focus is on the new pane: show the tab again at 0.3 s and once more at 1.2 s.
+    eq({ { "session.view", "client.perform" }, { "session.view", "client.perform" } }, run())
+    eq({ 300, 1200 }, vim.tbl_map(function(timer) return timer.delay end, timers))
     eq(select, calls[2][2])
 
-    focused = "block:source" -- The app moved focus back to the source pane.
-    eq({ "session.view", "session.focus_block", "client.perform" }, run())
-    eq({ session_id = "session:test", block_id = "block:overlay" }, calls[2][2])
-    eq(select, calls[3][2])
+    -- The app moved focus back to the source pane: the first check takes it back, the later one never does.
+    focused = "block:source"
+    eq({ { "session.view", "session.focus_block", "client.perform" }, { "session.view" } }, run())
 
     focused = "block:other" -- You picked another pane.
-    eq({ "session.view" }, run())
+    eq({ { "session.view" }, { "session.view" } }, run())
     focused, active = "block:overlay", "window:other" -- You went to another tab.
-    eq({ "session.view" }, run())
+    eq({ { "session.view" }, { "session.view" } }, run())
 
     for _, change in ipairs({ { ios = false }, { separate_tab = true }, { remote = true } }) do
       local saved = vim.deepcopy(target)
@@ -1191,7 +1199,9 @@ test("an iPad overlay asks the app to show its tab again once it runs, unless fo
     end
 
     vim.system = function() error("rex: command not found") end
-    view.refocus_ios(target, "block:overlay") -- A missing rex CLI is ignored, not shown as an error.
+    timers = {}
+    view.refocus_ios(target, "block:overlay")
+    for _, timer in ipairs(timers) do timer.fn() end -- A missing rex CLI is ignored, not shown as an error.
   end)
   vim.system, vim.defer_fn = old_system, old_defer
   assert(ok, err)
