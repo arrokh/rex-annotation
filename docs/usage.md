@@ -46,7 +46,9 @@ maximize it in Rex and the UI adjusts to the available space. On iPhone and
 iPad, annotations and bookmarks open in a dedicated **Annotations** or
 **Bookmarks** tab by default, because typing did not reach a floating pane
 there. Set `ios_placement = "overlay"` to try the Mac-style floating pane at
-full width instead. The help header wraps
+full width instead. The plugin then asks the iPad app to show the pane's tab
+again, so the keyboard moves into the new pane. If typing still goes to the old
+pane, tap the floating pane once. The help header wraps
 without changing the reply text or quote positions. Closing it
 restores source focus only if you have not deliberately moved elsewhere.
 

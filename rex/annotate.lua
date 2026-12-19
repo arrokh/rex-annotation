@@ -153,6 +153,13 @@ local function goto_tab(view, window_id)
   end)
 end
 
+-- The iPad app keeps its keyboard on the old pane when the server moves focus to a floating
+-- layer. Ask that app to show the window again, so it takes the server's focus.
+local function select_window(ctx, window_id)
+  if not (rex.client and rex.client.queue) then return end
+  pcall(rex.client.queue, "session.select", { session_id = ctx.session_id, window_id = window_id })
+end
+
 -- Bring back a view that is already open for this pane. Reopening would lose its unsent notes.
 local function focus_existing(ctx, block, target)
   local view = call("session.view", { session_id = ctx.session_id })
@@ -167,7 +174,8 @@ local function focus_existing(ctx, block, target)
   else
     call("session.focus_block", { session_id = ctx.session_id, block_id = block.block_id })
   end
-  if target.separate_tab then goto_tab(view, block.window_id) end
+  if target.separate_tab then goto_tab(view, block.window_id)
+  elseif target.ios then select_window(ctx, block.window_id) end
   return { block_ids = { block.block_id }, window_id = block.window_id, layer_id = layer_id, existing = true }
 end
 
@@ -252,9 +260,11 @@ local function open_panel(ctx, panel)
         if view.active_window_id == placement.window_id then goto_tab(view, placement.window_id) end
       end)
     elseif target.ios then
-      -- new_layer focuses on the server; also raise it, which is the iPad's focus cue.
+      -- new_layer focuses it on the server; raise it as well. The iPad app showed the pane
+      -- but kept its keyboard on the old one, so also ask that app to show the tab again.
       rex.call("session.set_layer_state", { session_id = ctx.session_id, layer_id = placement.layer_id,
         state = "normal", focus = true })
+      select_window(ctx, target.window_id)
     end
     return placement
   end)

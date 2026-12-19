@@ -1103,7 +1103,18 @@ test("iPad overlay option, focusing an open view, and the opt-in debug record", 
   eq({ origin = "palette", platform = "ios", client_id = "client:ipad", block_id = "block:source",
     block_label = "agent pane", source_window_id = "window:source", source_tab = "agent",
     active_window_id = "window:source", active_tab = "agent", focused_block_id = "block:source" }, encoded.debug)
-  eq({}, queued)
+  -- The iPad app does not follow the server's focus by itself; it is asked to show the window again.
+  eq({ { "session.select", { session_id = "session:test", window_id = "window:source" } } }, queued)
+
+  -- An open overlay on the iPad is raised on the server and shown again by the app.
+  blocks = { { block_id = "block:open-overlay", label = "Annotation: block:source", window_id = "window:source" } }
+  created, calls, queued = nil, {}, {}
+  actions.annotate_open.run(context, {})
+  eq(nil, created)
+  eq({ { "session.set_layer_state", { session_id = "session:test", layer_id = "layer:open", state = "normal", focus = true } } },
+    called("session.set_layer_state"))
+  eq({ { "session.select", { session_id = "session:test", window_id = "window:source" } } }, queued)
+  blocks = {}
 
   plugin.setup({})
   created, encoded = nil, nil
