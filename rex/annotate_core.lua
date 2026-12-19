@@ -260,7 +260,9 @@ function M.identity(process)
     agent = "Pi"
   end
   if not agent then return nil end
-  return { agent = agent, pid = p.pid, path = path, script = script, argv0 = argv0 }
+  -- cwd only labels the target pane; process comparison ignores it.
+  return { agent = agent, pid = p.pid, path = path, script = script, argv0 = argv0,
+    cwd = type(p.cwd) == "string" and p.cwd or nil }
 end
 
 local function same_process(left, right)
@@ -366,7 +368,8 @@ function M.agent_request(target, original, request)
   local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy" }
   local agent = original and agents[original.agent]
   assert(agent, "No supported native transcript adapter")
-  assert(request.op == "replies" or request.op == "validate", "Unsupported agent annotation request")
+  assert(request.op == "replies" or request.op == "messages" or request.op == "validate",
+    "Unsupported agent annotation request")
   local source = debug.getinfo(1, "S").source:gsub("^@", "")
   local root = assert(source:match("^(.*[/\\])"), "Missing plugin directory") .. "../"
   local command = { "python3", root .. "integrations/session_replies.py", request.op,
@@ -385,6 +388,54 @@ function M.agent_request(target, original, request)
   assert(type(response) == "table" and type(response.sessionId) == "string", "Invalid agent session response")
   assert(not request.sessionId or response.sessionId == request.sessionId, "Agent conversation changed; open a new annotation pane")
   return response
+end
+
+local function parse_timestamp(value)
+  if type(value) ~= "string" then return nil end
+  local year, month, day, hour, minute, second, suffix = value:match(
+    "^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(.*)$")
+  if not year then return nil end
+  year, month, day = tonumber(year), tonumber(month), tonumber(day)
+  hour, minute, second = tonumber(hour), tonumber(minute), tonumber(second)
+  local zone = suffix
+  if zone:sub(1, 1) == "." then zone = zone:match("^%.[0-9]+(.*)$") or "" end
+  local offset = 0
+  if zone ~= "Z" and zone ~= "z" then
+    local sign, offset_hour, offset_minute = zone:match("^([+-])(%d%d):?(%d%d)$")
+    if not sign then return nil end
+    offset_hour, offset_minute = tonumber(offset_hour), tonumber(offset_minute)
+    if offset_hour > 14 or offset_minute > 59 or (offset_hour == 14 and offset_minute ~= 0) then return nil end
+    offset = (offset_hour * 60 + offset_minute) * (sign == "+" and 1 or -1)
+  end
+  local month_days = { 31, (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) and 29 or 28,
+    31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+  if year < 1 or month < 1 or month > 12 or day < 1 or day > month_days[month]
+    or hour > 23 or minute > 59 or second > 59 then return nil end
+  local adjusted_year = year - (month <= 2 and 1 or 0)
+  local era = math.floor(adjusted_year / 400)
+  local year_of_era = adjusted_year - era * 400
+  local month_index = month + (month > 2 and -3 or 9)
+  local day_of_year = math.floor((153 * month_index + 2) / 5) + day - 1
+  local day_of_era = year_of_era * 365 + math.floor(year_of_era / 4) - math.floor(year_of_era / 100) + day_of_year
+  return (era * 146097 + day_of_era - 719468) * 86400 + hour * 3600 + minute * 60 + second - offset * 60
+end
+
+-- Shared by the reply picker and the bookmarks message list.
+function M.relative_time(timestamp)
+  local instant = parse_timestamp(timestamp)
+  if not instant then return "?" end
+  local delta = instant - os.time()
+  local future = delta > 0
+  local seconds = math.abs(delta)
+  if seconds < 60 then return future and "+<1m" or "now" end
+  local amount, unit
+  if seconds < 3600 then amount, unit = math.floor(seconds / 60), "m"
+  elseif seconds < 86400 then amount, unit = math.floor(seconds / 3600), "h"
+  elseif seconds < 30 * 86400 then amount, unit = math.floor(seconds / 86400), "d"
+  elseif seconds < 365 * 86400 then amount, unit = math.floor(seconds / (30 * 86400)), "mo"
+  else amount, unit = math.floor(seconds / (365 * 86400)), "y" end
+  local label = tostring(math.max(1, amount)) .. unit
+  return future and ("+" .. label) or label
 end
 
 function M.copy_clipboard(target, payload, opts)

@@ -905,6 +905,344 @@ test("bookmark removal requires x confirmation and returns to the empty-state li
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
 end)
 
+test("bookmark tab 2 lists your typed messages and saves an edited one as a bookmark", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records, loads = {}, 0
+  local store = {
+    list = function() return vim.deepcopy(records) end,
+    create = function(title, body)
+      records[#records + 1] = { id = "66666666-6666-4666-8666-666666666666", title = title, body = body,
+        updated_at = "2026-01-03T00:00:00.000Z", revision = 1 }
+      return vim.deepcopy(records)
+    end,
+    update = function() error("update was not requested") end,
+    delete = function() error("delete was not requested") end,
+  }
+  local panel = view.open({ clipboard = false }, store, {
+    quit = function() end,
+    messages = function()
+      loads = loads + 1
+      return { agent = "Claude Code", folder = "~/work/app", truncated = true, messages = {
+        { id = "m0", timestamp = "", text = "No known time" },
+        { id = "m1", timestamp = "2026-01-01T00:00:00Z", text = "Old question" },
+        { id = "m2", timestamp = "2026-01-02T00:00:00Z", text = "Please\treview the plan\nand keep it short" },
+      } }
+    end,
+  })
+  eq(0, loads) -- Opening bookmarks never reads the agent.
+  vim.fn.feedkeys("2", "xt")
+  eq(1, loads)
+  local rows = vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false)
+  assert(rows[3]:find("Please review the plan", 1, true), rows[3]) -- Newest first.
+  assert(rows[4]:find("Old question", 1, true), rows[4])
+  eq("        No known time", rows[5]) -- An unknown time is left out, not shown as "?".
+  assert(vim.wo[0].winbar:find("Your messages", 1, true), vim.wo[0].winbar)
+  assert(vim.wo[0].winbar:find("~/work/app", 1, true), vim.wo[0].winbar)
+  assert(vim.wo[0].statusline:find("older messages not shown", 1, true), vim.wo[0].statusline)
+  eq({ 3, 0 }, vim.api.nvim_win_get_cursor(0))
+
+  local original_input = vim.fn.input
+  vim.fn.input = function(prompt, default)
+    eq("Bookmark title: ", prompt)
+    eq("Please review the plan", default)
+    return "Review plan"
+  end
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
+  vim.cmd.stopinsert()
+  vim.fn.input = original_input
+  local editor = vim.api.nvim_get_current_buf()
+  assert(editor ~= panel.buffer)
+  eq({ "Please\treview the plan", "and keep it short" }, vim.api.nvim_buf_get_lines(editor, 0, -1, false))
+  vim.api.nvim_buf_set_lines(editor, 2, 2, false, { "Thanks" })
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
+  eq({ { id = "66666666-6666-4666-8666-666666666666", title = "Review plan",
+    body = "Please\treview the plan\nand keep it short\nThanks", updated_at = "2026-01-03T00:00:00.000Z", revision = 1 } }, records)
+  eq(panel.buffer, vim.api.nvim_get_current_buf()) -- Back on your messages, ready for another.
+  assert(vim.wo[0].winbar:find("Your messages", 1, true), vim.wo[0].winbar)
+
+  vim.fn.feedkeys("1", "xt")
+  assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("Review plan", 1, true))
+  assert(vim.wo[0].winbar:find("^Bookmarks"), vim.wo[0].winbar)
+  vim.fn.feedkeys("2", "xt")
+  eq(1, loads) -- The message list is read once per panel.
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("bookmark tab 2 explains when no agent or message list is available", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local store = { list = function() return {} end }
+  local panel = view.open({ clipboard = false }, store, { quit = function() end })
+  vim.fn.feedkeys("2", "xt")
+  assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("No coding agent", 1, true))
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt") -- A notice row is not a message.
+  eq(panel.buffer, vim.api.nvim_get_current_buf())
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+
+  local attempts = 0
+  panel = view.open({ clipboard = false }, store, { quit = function() end, messages = function()
+    attempts = attempts + 1
+    error("This Pi needs the updated rex-annotation bridge.\nstack detail", 0)
+  end })
+  vim.fn.feedkeys("2", "xt")
+  local text = table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n")
+  assert(text:find("updated rex-annotation bridge", 1, true), text)
+  assert(not text:find("stack detail", 1, true), text)
+  vim.fn.feedkeys("2", "xt")
+  eq(2, attempts) -- A failed read is retried, not cached.
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("startup passes the pane's folder and last message to the picker, and tab 2 reads the same agent", function()
+  local state = vim.fn.tempname()
+  local old_data_home, old_system = vim.env.XDG_DATA_HOME, vim.system
+  local previous = {}
+  for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do previous[item.id] = true end
+  vim.env.XDG_DATA_HOME = state
+  local calls = {}
+  vim.system = function(command, options)
+    local function reply(value)
+      return { wait = function() return { code = 0, stdout = vim.json.encode(value) } end }
+    end
+    if command[1] == "rex" then
+      calls[#calls + 1] = command[6]
+      return reply({ foreground = { pid = 4242, path = "/opt/homebrew/bin/codex", cwd = "/work/app" } })
+    end
+    if command[1] == "python3" and command[2]:find("session_replies.py", 1, true) then
+      calls[#calls + 1] = command[3]
+      if command[3] == "messages" then
+        return reply({ sessionId = "s", truncated = false,
+          messages = { { id = "m", timestamp = "2026-01-01T00:00:00Z", text = "Ship it" } } })
+      end
+      return reply({ sessionId = "s", lastMessage = { id = "m", afterReplies = 1 }, replies = {
+        { id = "r1", text = "Older reply" }, { id = "r2", text = "Newer reply" } } })
+    end
+    return old_system(command, options)
+  end
+  local ok, err = pcall(function()
+    local view = dofile(root .. "annotate_view.lua")
+    view.start({ session_id = "session:test", block_id = "block:source", client_id = "client:local",
+      clipboard = true, auto_open_latest = false, summary = false, render_markdown = false })
+    eq({ "com.superlogical.terminal.process", "replies" }, calls)
+    assert(vim.wo[0].winbar:find("/work/app", 1, true), vim.wo[0].winbar)
+    local marks = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("rex-annotate-picker-last-message"),
+      0, -1, { details = true })
+    eq(1, #marks)
+    eq(3, marks[1][2]) -- Above the older reply, on row 4.
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if win ~= vim.api.nvim_get_current_win() then vim.api.nvim_win_close(win, true) end
+    end
+
+    calls = {}
+    view.start({ mode = "bookmarks", session_id = "session:test", block_id = "block:source",
+      client_id = "client:local", clipboard = true })
+    eq({}, calls) -- Bookmarks open without reading the agent.
+    vim.fn.feedkeys("2", "xt")
+    eq({ "com.superlogical.terminal.process", "messages" }, calls)
+    assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("Ship it", 1, true))
+    assert(vim.wo[0].winbar:find("/work/app", 1, true), vim.wo[0].winbar)
+  end)
+  vim.system, vim.env.XDG_DATA_HOME = old_system, old_data_home
+  for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do
+    if not previous[item.id] then vim.api.nvim_del_autocmd(item.id) end
+  end
+  vim.api.nvim_buf_delete(vim.api.nvim_get_current_buf(), { force = true })
+  vim.fn.delete(state, "rf")
+  assert(ok, err)
+end)
+
+test("iPad overlay option, focusing an open view, and the opt-in debug record", function()
+  local actions, calls, queued, created, encoded = {}, {}, {}, nil, nil
+  local blocks = {}
+  local client = { info = { platform = "ios" }, principal = { transport = "tailscale", kind = "tailscale" } }
+  local view = { active_window_id = "window:source", windows = {
+    { window_id = "window:source", label = "agent", focused_block_id = "block:source", layers = {
+      { layer_id = "layer:tiled", kind = "tiled", blocks = { "block:source" },
+        layout = { block_id = "block:source", rect = { 0, 0, 1, 1 } } },
+      { layer_id = "layer:open", kind = "floating", blocks = { "block:open-overlay" },
+        layout = { block_id = "block:open-overlay" } },
+    } },
+    { window_id = "window:notes", label = "Annotations", focused_block_id = "block:open-tab", layers = {
+      { layer_id = "layer:notes", kind = "tiled", blocks = { "block:open-tab" }, layout = { block_id = "block:open-tab" } },
+    } },
+  } }
+  _G.rex = {
+    action = function(definition) actions[definition.name] = definition end,
+    bind = function() end,
+    client = { queue = function(action, args) queued[#queued + 1] = { action, args } end },
+    json = { encode = function(value) encoded = value; return vim.json.encode(value) end },
+    exec = function() return { ok = true } end,
+    call = function(method, args)
+      calls[#calls + 1] = { method, args }
+      if method == "session.describe_block" then return { block = { block_id = "block:source", label = "agent pane",
+        creator_name = "com.superlogical.terminal", window_id = "window:source", host_id = "host:local" } } end
+      if method == "server.status" then return { host_id = "host:local" } end
+      if method == "client.inspect" then return { client = client } end
+      if method == "session.list_blocks" then return { blocks = blocks } end
+      if method == "session.view" then return view end
+      if method == "session.new_layer" then created = args; return { layer_id = "layer:new", block_ids = { "block:new" } } end
+      if method == "session.new_window" then created = args; return { window_id = "window:new", block_ids = { "block:new" } } end
+      if method == "session.disown_block" or method == "session.set_layer_state" or method == "session.focus_block" then return {} end
+      error(method)
+    end,
+  }
+  local function called(name)
+    return vim.tbl_filter(function(call) return call[1] == name end, calls)
+  end
+  local context = { session_id = "session:test", block_id = "block:source", client_id = "client:ipad", origin = "palette" }
+  local plugin = dofile(root .. "annotate.lua")
+
+  plugin.setup({ ios_placement = "overlay", debug = true })
+  calls = {}
+  actions.annotate_open.run(context, {})
+  eq("window:source", created.window_id)
+  bounds_eq({ 0, 0.05, 1, 0.9 }, created.bounds) -- Full width on iPad.
+  eq(false, encoded.separate_tab)
+  eq(false, encoded.clipboard)
+  eq({ { "session.set_layer_state", { session_id = "session:test", layer_id = "layer:new", state = "normal", focus = true } } },
+    called("session.set_layer_state"))
+  eq({ origin = "palette", platform = "ios", client_id = "client:ipad", block_id = "block:source",
+    block_label = "agent pane", source_window_id = "window:source", source_tab = "agent",
+    active_window_id = "window:source", active_tab = "agent", focused_block_id = "block:source" }, encoded.debug)
+  -- The iPad app does not follow the server's focus by itself; it is asked to show the window again.
+  eq({ { "session.select", { session_id = "session:test", window_id = "window:source" } } }, queued)
+
+  -- An open overlay on the iPad is raised on the server and shown again by the app.
+  blocks = { { block_id = "block:open-overlay", label = "Annotation: block:source", window_id = "window:source" } }
+  created, calls, queued = nil, {}, {}
+  actions.annotate_open.run(context, {})
+  eq(nil, created)
+  eq({ { "session.set_layer_state", { session_id = "session:test", layer_id = "layer:open", state = "normal", focus = true } } },
+    called("session.set_layer_state"))
+  eq({ { "session.select", { session_id = "session:test", window_id = "window:source" } } }, queued)
+  blocks = {}
+
+  plugin.setup({})
+  created, encoded = nil, nil
+  actions.annotate_open.run(context, {})
+  eq("Annotations", created.window_label) -- The tab stays the default on iPad.
+  eq(true, encoded.separate_tab)
+  eq(nil, encoded.debug)
+
+  -- An open view is focused instead of refused, so its unsent notes stay.
+  blocks = { { block_id = "block:open-tab", label = "Annotation: block:source", window_id = "window:notes" } }
+  created, calls, queued = nil, {}, {}
+  local result = actions.annotate_open.run(context, {})
+  eq(nil, created)
+  eq({ { "session.focus_block", { session_id = "session:test", block_id = "block:open-tab" } } }, called("session.focus_block"))
+  eq({ { "client.tab.goto", { index = 2 } } }, queued)
+  eq({ "block:open-tab" }, result.block_ids)
+
+  client = { info = { platform = "macos" }, principal = { transport = "unix" } }
+  blocks = { { block_id = "block:open-overlay", label = "Bookmarks: block:source", window_id = "window:source" } }
+  created, calls, queued = nil, {}, {}
+  actions.bookmarks_open.run(context, {})
+  eq(nil, created)
+  eq({ { "session.set_layer_state", { session_id = "session:test", layer_id = "layer:open", state = "normal", focus = true } } },
+    called("session.set_layer_state"))
+  eq({}, called("session.focus_block"))
+  eq({}, queued)
+end)
+
+test("an iPad overlay asks the app to show its tab again once it runs, unless focus moved on", function()
+  local old_system, old_defer = vim.system, vim.defer_fn
+  local calls, timers, focused, active = {}, {}, "block:overlay", "window:source"
+  vim.defer_fn = function(fn, delay) timers[#timers + 1] = { fn = fn, delay = delay } end
+  vim.system = function(command, options, on_exit)
+    local method = command[6]
+    calls[#calls + 1] = { method, vim.json.decode(options.stdin) }
+    local stdout = "{}"
+    if method == "session.view" then
+      stdout = vim.json.encode({ active_window_id = active, windows = {
+        { window_id = "window:source", focused_block_id = focused } } })
+    end
+    on_exit({ code = 0, stdout = stdout })
+  end
+  local ok, err = pcall(function()
+    local view = dofile(root .. "annotate_view.lua")
+    local target = { ios = true, separate_tab = false, session_id = "session:test", window_id = "window:source",
+      block_id = "block:source", client_id = "client:ipad" }
+    -- Runs both delayed checks in turn and returns the Rex methods each one called.
+    local function run()
+      timers = {}
+      view.refocus_ios(target, "block:overlay")
+      local checks = {}
+      for _, timer in ipairs(timers) do
+        calls = {}
+        timer.fn()
+        vim.wait(100, function() return false end)
+        checks[#checks + 1] = vim.tbl_map(function(call) return call[1] end, calls)
+      end
+      return checks
+    end
+    local select = { client_id = "client:ipad", action = "session.select",
+      args = { session_id = "session:test", window_id = "window:source" }, timeout_ms = 3000 }
+
+    -- Focus is on the new pane: show the tab again at 0.3 s and once more at 1.2 s.
+    eq({ { "session.view", "client.perform" }, { "session.view", "client.perform" } }, run())
+    eq({ 300, 1200 }, vim.tbl_map(function(timer) return timer.delay end, timers))
+    eq(select, calls[2][2])
+
+    -- The app moved focus back to the source pane: the first check takes it back, the later one never does.
+    focused = "block:source"
+    eq({ { "session.view", "session.focus_block", "client.perform" }, { "session.view" } }, run())
+
+    focused = "block:other" -- You picked another pane.
+    eq({ { "session.view" }, { "session.view" } }, run())
+    focused, active = "block:overlay", "window:other" -- You went to another tab.
+    eq({ { "session.view" }, { "session.view" } }, run())
+
+    for _, change in ipairs({ { ios = false }, { separate_tab = true }, { remote = true } }) do
+      local saved = vim.deepcopy(target)
+      for key, value in pairs(change) do target[key] = value end
+      eq({}, run()) -- Mac, the iPad tab mode, and remote servers are left alone.
+      target = saved
+    end
+
+    vim.system = function() error("rex: command not found") end
+    timers = {}
+    view.refocus_ios(target, "block:overlay")
+    for _, timer in ipairs(timers) do timer.fn() end -- A missing rex CLI is ignored, not shown as an error.
+  end)
+  vim.system, vim.defer_fn = old_system, old_defer
+  assert(ok, err)
+end)
+
+test("the debug record is written privately with no transcript text", function()
+  local state = vim.fn.tempname()
+  local old_state, old_data_home = vim.env.XDG_STATE_HOME, vim.env.XDG_DATA_HOME
+  local previous = {}
+  for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do previous[item.id] = true end
+  vim.env.XDG_STATE_HOME, vim.env.XDG_DATA_HOME = state, state
+  local ok, err = pcall(function()
+    dofile(root .. "annotate_view.lua").start({ mode = "bookmarks", session_id = "session:test",
+      block_id = "block:source", client_id = "client:ipad", clipboard = false,
+      debug = { origin = "key", platform = "ios", block_id = "block:source" } })
+    local path = state .. "/rex-annotation/debug.log"
+    eq(448, vim.uv.fs_stat(state .. "/rex-annotation").mode % 512)
+    eq(384, vim.uv.fs_stat(path).mode % 512)
+    local record = vim.json.decode(vim.fn.readfile(path)[1])
+    eq("bookmarks", record.mode)
+    eq({ origin = "key", platform = "ios", block_id = "block:source" }, record.launch)
+    assert(type(record.time) == "string")
+    -- The log stays small: past 1 MiB it moves to debug.log.1 and starts again.
+    vim.api.nvim_buf_delete(vim.api.nvim_get_current_buf(), { force = true })
+    vim.fn.writefile({ string.rep("x", 1024 * 1024) }, path)
+    dofile(root .. "annotate_view.lua").start({ mode = "bookmarks", session_id = "session:test",
+      block_id = "block:source", client_id = "client:ipad", clipboard = false, debug = { origin = "palette" } })
+    eq(1, #vim.fn.readfile(path))
+    eq("palette", vim.json.decode(vim.fn.readfile(path)[1]).launch.origin)
+    eq(384, vim.uv.fs_stat(path).mode % 512)
+    assert(vim.uv.fs_stat(path .. ".1").size > 1024 * 1024)
+  end)
+  vim.env.XDG_STATE_HOME, vim.env.XDG_DATA_HOME = old_state, old_data_home
+  for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do
+    if not previous[item.id] then vim.api.nvim_del_autocmd(item.id) end
+  end
+  vim.api.nvim_buf_delete(vim.api.nvim_get_current_buf(), { force = true })
+  vim.fn.delete(state, "rf")
+  assert(ok, err)
+end)
+
 test("bookmark startup loads the private list without querying the current agent", function()
   local state = vim.fn.tempname()
   local old_data_home, old_system = vim.env.XDG_DATA_HOME, vim.system
@@ -1407,6 +1745,65 @@ test("picker updates reply rows asynchronously from summarizer, caches to disk, 
   vim.fn.feedkeys("q", "xt")
   vim.fn.delete(cache_home, "rf")
   vim.fn.delete(state_home, "rf")
+end)
+
+test("your-last-message divider sits between replies newer and older than your last message", function()
+  local view = dofile(root .. "annotate_view.lua")
+  local state = vim.fn.tempname()
+  local namespace = vim.api.nvim_create_namespace("rex-annotate-picker-last-message")
+  local function open(last, target, replies)
+    replies = replies or vim.tbl_map(function(id) return { id = id, text = "Reply " .. id } end, { "A", "B", "C", "D" })
+    return view.pick_replies(replies, target or { block_id = "b" }, { quit = function() end }, "Codex",
+      "thread-last-message", state, { last_message = last, show_preview = false })
+  end
+  local function marks(picker)
+    return vim.tbl_map(function(mark)
+      return { line = vim.api.nvim_buf_get_lines(picker.picker, mark[2], mark[2] + 1, false)[1],
+        above = mark[4].virt_lines_above, text = mark[4].virt_lines[1][1][1] }
+    end, vim.api.nvim_buf_get_extmarks(picker.picker, namespace, 0, -1, { details = true }))
+  end
+  local function close(picker) vim.api.nvim_buf_delete(picker.picker, { force = true }) end
+  local ok, err = pcall(function()
+    local picker = open({ id = "m", afterReplies = 2 })
+    eq({ { line = "     ?  Reply B", above = true, text = "── Your last message ──" } }, marks(picker))
+    close(picker)
+    picker = open({ id = "m", afterReplies = 4 }) -- No answer yet: the divider tops the list.
+    eq({ { line = "     ?  Reply D", above = true, text = "── Your last message ──" } }, marks(picker))
+    close(picker)
+    picker = open({ id = "m", afterReplies = 0 }) -- Every reply is newer: the divider ends the list.
+    eq({ { line = "     ?  Reply A", above = false, text = "── Your last message ──" } }, marks(picker))
+    close(picker)
+    for _, invalid in ipairs({ false, { id = "m", afterReplies = -1 }, { id = "m", afterReplies = "2" } }) do
+      picker = open(invalid or nil)
+      eq({}, marks(picker))
+      close(picker)
+    end
+    picker = open({ id = "m", timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() - 300), afterReplies = 2 })
+    eq("── Your last message · 5m ──", marks(picker)[1].text)
+    close(picker)
+
+    -- A summary that rewrites the divider's row keeps the divider in place.
+    local callbacks = {}
+    local fake_system = function(_, _, on_exit)
+      callbacks[#callbacks + 1] = on_exit
+      return { kill = function() end }
+    end
+    picker = open({ id = "m", afterReplies = 1 }, { block_id = "b",
+      summary = { cache_home = vim.fn.tempname(), system = fake_system, concurrency = 2 } }, {
+      { id = "r1", timestamp = "2026-12-06T12:00:00Z", text = "Older reply" },
+      { id = "r2", timestamp = "2026-12-06T13:00:00Z", text = "Newer reply" },
+    })
+    callbacks[2]({ code = 0, stdout = '"Summarized older reply"\n' })
+    vim.wait(200, function()
+      return vim.api.nvim_buf_get_lines(picker.picker, 3, 4, false)[1]:find("Summarized", 1, true) ~= nil
+    end, 10)
+    local after = marks(picker)
+    eq(1, #after)
+    assert(after[1].line:find("Summarized older reply", 1, true), after[1].line)
+    close(picker)
+  end)
+  vim.fn.delete(state, "rf")
+  assert(ok, err)
 end)
 
 test("bundled theme applies dark and light palettes without external plugins", function()
