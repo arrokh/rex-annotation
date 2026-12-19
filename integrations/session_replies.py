@@ -643,8 +643,169 @@ def _clean_prompt_snippet(raw: Any) -> Optional[str]:
     return text[:240]
 
 
+SYSTEM_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+PASTED_CONTENT_TAG = re.compile(r"<pasted_content\b[^>\n]*>\n?|\n?</pasted_content\b[^>\n]*>")
+# Agents write these as user-role records, but the person did not type them.
+# The Codex shapes come from its documented rollout format, not a local sample.
+INJECTED_USER_PREFIXES = {
+    "claude": ("<task-notification", "<command-name>", "<command-message>", "<command-args>",
+               "<local-command-", "<bash-input>", "<bash-stdout>", "<bash-stderr>",
+               "[Request interrupted by user", "<user-prompt-submit-hook>"),
+    "codex": ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions",
+              "<turn_aborted>", "<user_shell_command>"),
+    "agy": (),
+}
+MESSAGE_TEXT_BYTES = 256 * 1024
+MESSAGES_TOTAL_BYTES = 4 * 1024 * 1024
+MESSAGES_COUNT = 2000
+
+
+def _typed_message_text(agent: str, raw: Any) -> Optional[str]:
+    """Return a message the person typed, with its lines kept, or None."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if agent == "agy":
+        match = USER_REQUEST_TAG.search(text)
+        if match:
+            text = match.group(1)
+    text = SYSTEM_REMINDER.sub("", text)
+    text = PASTED_CONTENT_TAG.sub("", text)
+    text = ANSI_ESCAPE.sub("", text)
+    text = "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) != "Cc").strip()
+    if not text or text.startswith(INJECTED_USER_PREFIXES.get(agent, ())):
+        return None
+    return text
+
+
+CODEX_LONE_TAG = re.compile(r"</?[A-Za-z][\w-]*(?:\s[^>]*)?>")
+CODEX_ELEMENT_START = re.compile(r"<([A-Za-z][\w-]*)(?:\s[^>]*)?>")
+
+
+def _codex_context_block(text: str) -> bool:
+    """Codex sends context (skills, review actions, plugins, notifications) as user-role
+    blocks that are one XML-style element, and wraps a pasted image in lone tags."""
+    text = text.strip()
+    if CODEX_LONE_TAG.fullmatch(text):
+        return True
+    match = CODEX_ELEMENT_START.match(text)
+    return bool(match) and text.endswith("</{}>".format(match.group(1)))
+
+
+def _make_message(message_id: Any, timestamp: Any, text: str, order: int):
+    try:
+        message_id = _require_token(message_id, "user message id", 512)
+    except ReplyError:
+        return None  # Without an id the message cannot be listed; replies still load.
+    try:
+        key = _timestamp_key(timestamp)
+    except ReplyError:
+        # Unknown time: list it without an age; read_conversation places it by transcript order.
+        key, timestamp = None, ""
+    return key, order, {"id": message_id, "timestamp": timestamp, "text": text}
+
+
+def _record_message(messages: Optional[list], message_id: Any, timestamp: Any, text: str, order: int) -> None:
+    if messages is None:
+        return
+    item = _make_message(message_id, timestamp, text, order)
+    if item:
+        messages.append(item)
+
+
+def _entry_hash(entry: Dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(entry, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def cap_messages(messages: List[Dict[str, Any]], total_bytes: int = MESSAGES_TOTAL_BYTES,
+                 message_bytes: int = MESSAGE_TEXT_BYTES, count: int = MESSAGES_COUNT):
+    """Keep the newest messages that fit. Return (oldest-first list, whether older ones were cut)."""
+    kept, used = [], 0
+    for message in reversed(messages):
+        item = dict(message)
+        encoded = item["text"].encode("utf-8")
+        if len(encoded) > message_bytes:
+            item["text"] = encoded[:message_bytes].decode("utf-8", "ignore")
+            item["truncated"] = True
+        size = len(item["text"].encode("utf-8"))
+        if used + size > total_bytes or len(kept) >= count:
+            return list(reversed(kept)), True
+        used += size
+        kept.append(item)
+    return list(reversed(kept)), False
+
+
+def _claude_text(content: Any) -> Optional[str]:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+        return "\n".join(parts) if parts else None
+    return None
+
+
+CLAUDE_COMMAND_NAME = re.compile(r"<command-name>\s*(/[^<\s]+)\s*</command-name>")
+CLAUDE_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+
+
+def _claude_command_text(raw: Any) -> Optional[str]:
+    """'/name text' for a slash-command record, or None when the record is not one."""
+    if not isinstance(raw, str) or not raw.lstrip().startswith(("<command-message>", "<command-name>")):
+        return None
+    name = CLAUDE_COMMAND_NAME.search(raw)
+    if not name:
+        return None
+    args = CLAUDE_COMMAND_ARGS.search(raw)
+    args = args.group(1).strip() if args else ""
+    return name.group(1) + (" " + args if args else "")
+
+
+def _claude_commands_sent(entries: List[Dict[str, Any]]) -> Set[str]:
+    """Slash commands the agent received: Claude Code follows each with its expanded
+    instructions (isMeta). A built-in local command gets <local-command-stdout> instead."""
+    expanded, local = set(), set()
+    for entry in entries:
+        parent = entry.get("parentUuid")
+        if entry.get("type") != "user" or not isinstance(parent, str):
+            continue
+        message = entry.get("message")
+        text = _claude_text(message.get("content")) if isinstance(message, dict) else None
+        if isinstance(text, str) and text.lstrip().startswith("<local-command-"):
+            local.add(parent)
+        elif entry.get("isMeta"):
+            expanded.add(parent)
+    return expanded - local
+
+
+def _claude_reaches_active(entry: Dict[str, Any], by_uuid: Dict[str, Dict[str, Any]], active: Set[str]) -> bool:
+    """Follow an attachment's parent links to the nearest conversation record."""
+    seen = set()
+    parent = entry.get("parentUuid")
+    while isinstance(parent, str) and parent not in seen:
+        if parent in active:
+            return True
+        seen.add(parent)
+        node = by_uuid.get(parent)
+        if node is None or node.get("type") in ("assistant", "user", "summary"):
+            return False
+        parent = node.get("parentUuid")
+    return False
+
+
+def _claude_queued_prompt(entry: Dict[str, Any]) -> Optional[str]:
+    """A message the person sent while Claude was working is stored as an attachment."""
+    attachment = entry.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+        return None
+    origin = attachment.get("origin")
+    kind = origin.get("kind", "human") if isinstance(origin, dict) else "human"
+    if attachment.get("commandMode", "prompt") != "prompt" or kind != "human":
+        return None
+    return _claude_text(attachment.get("prompt"))
+
+
 def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_prefix: bool = False,
-                    include_prompts: bool = False) -> List[Dict[str, str]]:
+                    include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
     entries, truncated_by_count = _jsonl_entries(data)
     _claude_session_matches(entries, path, conversation_id)
     active_message_ids = _validate_claude_graph(entries, allow_truncated_prefix=truncated_prefix or truncated_by_count)
@@ -652,21 +813,30 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
     replies_with_order = []
     used_ids = set()
     last_prompt = None
+    by_uuid = {entry["uuid"]: entry for entry in entries if isinstance(entry.get("uuid"), str)}
+    commands_sent = _claude_commands_sent(entries) if include_prompts or messages is not None else set()
     for order, entry in enumerate(entries):
-        if (include_prompts and entry.get("type") == "user" and entry.get("uuid") in active_message_ids
-                and _claude_main_entry(entry) and not entry.get("isMeta")):
+        if ((include_prompts or messages is not None) and entry.get("type") == "attachment"
+                and _claude_main_entry(entry) and _claude_reaches_active(entry, by_uuid, active_message_ids)):
+            typed = _typed_message_text("claude", _claude_queued_prompt(entry))
+            if typed:
+                last_prompt = _clean_prompt_snippet(typed) or last_prompt
+                _record_message(messages, entry.get("uuid"), entry.get("timestamp"), typed, order)
+            continue
+        if ((include_prompts or messages is not None) and entry.get("type") == "user"
+                and entry.get("uuid") in active_message_ids and _claude_main_entry(entry)
+                and not entry.get("isMeta") and not entry.get("isCompactSummary")
+                and not entry.get("isVisibleInTranscriptOnly")):
             msg = entry.get("message")
             if isinstance(msg, dict) and msg.get("role") == "user" and not msg.get("isMeta"):
-                content = msg.get("content")
-                if isinstance(content, str):
-                    snippet = _clean_prompt_snippet(content)
-                    if snippet:
-                        last_prompt = snippet
-                elif isinstance(content, list):
-                    parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
-                    snippet = _clean_prompt_snippet(" ".join(parts))
-                    if snippet:
-                        last_prompt = snippet
+                raw = _claude_text(msg.get("content"))
+                command = _claude_command_text(raw)
+                if command is not None:  # Count a slash command only when the agent received it.
+                    raw = command if entry.get("uuid") in commands_sent else None
+                typed = _typed_message_text("claude", raw)
+                if typed:
+                    last_prompt = _clean_prompt_snippet(typed) or last_prompt
+                    _record_message(messages, entry.get("uuid"), entry.get("timestamp"), typed, order)
         if entry.get("type") != "assistant" or not _claude_main_entry(entry):
             continue
         message = entry.get("message")
@@ -707,7 +877,7 @@ def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_pre
             replies_with_order.append(reply)
 
     replies_with_order.sort(key=lambda item: (item[0], item[1]))
-    return [reply for _, _, reply in replies_with_order]
+    return replies_with_order if keyed else [reply for _, _, reply in replies_with_order]
 
 
 def _codex_session_matches(entries: List[Dict[str, Any]], conversation_id: str) -> None:
@@ -727,7 +897,7 @@ def _codex_session_matches(entries: List[Dict[str, Any]], conversation_id: str) 
 
 
 def _codex_replies(path: Path, conversation_id: str, data: bytes,
-                   include_prompts: bool = False) -> List[Dict[str, str]]:
+                   include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
     entries, _ = _jsonl_entries(data, preserve_first=True)
     _codex_session_matches(entries, conversation_id)
     if any(entry.get("type") == "event_msg" and isinstance(entry.get("payload"), dict)
@@ -742,13 +912,16 @@ def _codex_replies(path: Path, conversation_id: str, data: bytes,
         payload = entry.get("payload")
         if not isinstance(payload, dict):
             raise ReplyError("Codex response item is malformed")
-        if include_prompts and payload.get("type") == "message" and payload.get("role") == "user":
+        if payload.get("type") == "message" and payload.get("role") == "user":
             ucontent = payload.get("content")
-            if isinstance(ucontent, list):
-                parts = [b.get("text", "") for b in ucontent if isinstance(b, dict) and b.get("type") in ("input_text", "text") and isinstance(b.get("text"), str)]
-                snippet = _clean_prompt_snippet(" ".join(parts))
-                if snippet:
-                    last_prompt = snippet
+            if (include_prompts or messages is not None) and isinstance(ucontent, list):
+                parts = [b.get("text", "") for b in ucontent if isinstance(b, dict) and b.get("type") in ("input_text", "text")
+                         and isinstance(b.get("text"), str) and not _codex_context_block(b["text"])]
+                typed = _typed_message_text("codex", "\n".join(parts) if parts else None)
+                if typed:
+                    last_prompt = _clean_prompt_snippet(typed) or last_prompt
+                    message_id = payload.get("id") or entry.get("id") or _entry_hash(entry)
+                    _record_message(messages, message_id, entry.get("timestamp"), typed, order)
             continue
         if payload.get("type") != "message" or payload.get("role") != "assistant":
             continue
@@ -794,20 +967,27 @@ def _codex_replies(path: Path, conversation_id: str, data: bytes,
             item[2]["prompt"] = last_prompt
         replies_with_order.append(item)
     replies_with_order.sort(key=lambda item: (item[0], item[1]))
-    return [reply for _, _, reply in replies_with_order]
+    return replies_with_order if keyed else [reply for _, _, reply in replies_with_order]
 
 
 def _agy_replies(path: Path, conversation_id: str, data: bytes,
-                 include_prompts: bool = False) -> List[Dict[str, str]]:
+                 include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
     entries, _ = _jsonl_entries(data)
     replies_with_order = []
     used_ids = set()
     last_prompt = None
     for order, entry in enumerate(entries):
-        if include_prompts and entry.get("type") == "USER_INPUT":
-            snippet = _clean_prompt_snippet(entry.get("content"))
-            if snippet:
-                last_prompt = snippet
+        if entry.get("type") == "USER_INPUT":
+            if include_prompts or messages is not None:
+                typed = _typed_message_text("agy", entry.get("content"))
+                if typed:
+                    last_prompt = _clean_prompt_snippet(typed) or last_prompt
+                    step = entry.get("step_index")
+                    if isinstance(step, int) and not isinstance(step, bool):
+                        message_id = "{}:step-{}".format(conversation_id, step)
+                    else:
+                        message_id = _entry_hash(entry)
+                    _record_message(messages, message_id, entry.get("created_at"), typed, order)
             continue
         if entry.get("type") != "PLANNER_RESPONSE":
             continue
@@ -838,20 +1018,46 @@ def _agy_replies(path: Path, conversation_id: str, data: bytes,
             item[2]["prompt"] = last_prompt
         replies_with_order.append(item)
     replies_with_order.sort(key=lambda item: (item[0], item[1]))
-    return [reply for _, _, reply in replies_with_order]
+    return replies_with_order if keyed else [reply for _, _, reply in replies_with_order]
 
 
 def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
-                      include_prompts: bool = False) -> List[Dict[str, str]]:
+                      include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
     if agent not in ("claude", "codex", "agy"):
         raise ReplyError("unsupported agent: " + agent)
     path = Path(transcript_path)
     data, truncated_prefix = _open_transcript(transcript_path, agent)
+    options = {"include_prompts": include_prompts, "messages": messages, "keyed": keyed}
     if agent == "claude":
-        return _claude_replies(path, conversation_id, data, truncated_prefix, include_prompts=include_prompts)
+        return _claude_replies(path, conversation_id, data, truncated_prefix, **options)
     if agent == "agy":
-        return _agy_replies(path, conversation_id, data, include_prompts=include_prompts)
-    return _codex_replies(path, conversation_id, data, include_prompts=include_prompts)
+        return _agy_replies(path, conversation_id, data, **options)
+    return _codex_replies(path, conversation_id, data, **options)
+
+
+def read_conversation(agent: str, transcript_path: str, conversation_id: str, include_prompts: bool = False):
+    """Return (replies, typed messages, last message position), each oldest first.
+
+    lastMessage.afterReplies counts replies that sort before the newest typed
+    message, using the same key as the reply list, so the picker can draw a
+    divider exactly at that boundary.
+    """
+    collected = []
+    keyed = _parse_transcript(agent, transcript_path, conversation_id, include_prompts=include_prompts,
+                              messages=collected, keyed=True)
+    if any(key is None for key, _, _ in collected):
+        # A message with an unknown time sorts right after the entry before it in the transcript.
+        known = sorted((order, key) for key, order, _ in keyed + collected if key is not None)
+        earliest = _datetime.datetime.min.replace(tzinfo=_datetime.timezone.utc)
+        collected = [(key if key is not None else max((k for o, k in known if o < order), default=earliest),
+                      order, message) for key, order, message in collected]
+    collected.sort(key=lambda item: (item[0], item[1]))
+    last = None
+    if collected:
+        key, order, newest = collected[-1]
+        after = sum(1 for reply_key, reply_order, _ in keyed if (reply_key, reply_order) < (key, order))
+        last = {"id": newest["id"], "timestamp": newest["timestamp"], "afterReplies": after}
+    return [reply for _, _, reply in keyed], [message for _, _, message in collected], last
 
 
 def register_binding(
@@ -1236,7 +1442,7 @@ def _env_token(name: str) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read oldest-first Rex assistant replies from an exact Codex, Claude, or Antigravity session.")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for command in ("replies", "validate"):
+    for command in ("replies", "messages", "validate"):
         sub = subparsers.add_parser(command)
         sub.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
         sub.add_argument("--pid", type=int, required=True)
@@ -1244,7 +1450,7 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--block", required=True, dest="rex_block")
         if command == "validate":
             sub.add_argument("--conversation", required=True, dest="conversation_id")
-        else:
+        elif command == "replies":
             sub.add_argument("--include-prompts", action="store_true", dest="include_prompts")
     register = subparsers.add_parser("register")
     register.add_argument("--agent", choices=("codex", "claude", "agy"), required=True)
@@ -1299,16 +1505,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         binding_path, record = _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block, allow_refresh=True)
         if record.get("pending") is True and not Path(record["transcript_path"]).exists():
-            replies = []  # New native sessions may not persist their file until the first turn.
+            replies, messages, last = [], [], None  # New native sessions may not persist their file until the first turn.
         else:
-            replies = _parse_transcript(
+            replies, messages, last = read_conversation(
                 args.agent,
                 record["transcript_path"],
                 record["conversation_id"],
                 include_prompts=getattr(args, "include_prompts", False),
             )
         _ensure_binding_unchanged(binding_path, args.pid, record)
-        print(json.dumps({"sessionId": record["conversation_id"], "replies": replies}, ensure_ascii=False, separators=(",", ":")))
+        if args.command == "messages":
+            kept, truncated = cap_messages(messages)
+            payload = {"sessionId": record["conversation_id"], "messages": kept, "truncated": truncated}
+        else:
+            payload = {"sessionId": record["conversation_id"], "replies": replies}
+            if last is not None:
+                payload["lastMessage"] = last
+        print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         return 0
     except ReplyError as error:
         print("rex-annotation: {}".format(error), file=sys.stderr)

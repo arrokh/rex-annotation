@@ -1,4 +1,5 @@
--- Shared, local bookmarks UI. It does not inspect or contact the current agent.
+-- Shared, local bookmarks UI. Tab 1 never contacts the agent; tab 2 reads your
+-- typed messages through services.messages only when you press 2.
 local source = debug.getinfo(1, "S").source:sub(2)
 local directory = assert(source:match("^(.*[/\\])"), "Missing bookmarks view directory")
 local core = dofile(directory .. "annotate_core.lua")
@@ -85,8 +86,42 @@ local function guarded(fn)
   end
 end
 
+local function escape_bar(value)
+  return (tostring(value):gsub("[%c]", " "):gsub("%%", "%%%%"))
+end
+
+-- A one-line title from the message's first non-blank line, which valid_title accepts.
+local function default_title(text)
+  local line = text:match("([^\n]*%S[^\n]*)") or ""
+  line = line:gsub("[%c]", " "):gsub("%s+", " ")
+  return vim.fn.strcharpart(trim_title(line), 0, 80)
+end
+
+local function message_rows(source)
+  local lines = { "j/k move · Enter save as bookmark · 1 bookmarks · / search · q close", "" }
+  local rows = {}
+  if source.error then
+    lines[#lines + 1] = source.error
+    return lines, rows, 0
+  end
+  local count = 0
+  for index = #source.messages, 1, -1 do -- Newest first, like the reply list.
+    local message = source.messages[index]
+    if type(message) == "table" and type(message.text) == "string" and message.text:find("%S") then
+      local excerpt = default_title(message.text)
+      local age = core.relative_time(message.timestamp)
+      lines[#lines + 1] = string.format("%6s  %s%s", age == "?" and "" or age, -- Leave an unknown time out.
+        message.truncated and "[cut] " or "", vim.fn.strcharpart(excerpt, 0, 100))
+      rows[#lines] = message
+      count = count + 1
+    end
+  end
+  if count == 0 then lines[#lines + 1] = "No messages from you in this conversation yet." end
+  return lines, rows, count
+end
+
 local function bookmark_rows(bookmarks)
-  local lines = { "j/k move · Enter view · / search · q close", "" }
+  local lines = { "j/k move · Enter view · 2 your messages · / search · q close", "" }
   local rows = {}
   for _, bookmark in ipairs(bookmarks) do
     assert(type(bookmark) == "table" and type(bookmark.id) == "string"
@@ -107,12 +142,27 @@ function M.open(target, store, services)
   local buffer = scratch({})
   local bookmarks, rows = {}, {}
   local panel = { buffer = buffer }
+  local state = { tab = "bookmarks", message_row = 3 }
+  local source, message_list = nil, {}
 
-  local function render(selected_id)
-    bookmarks = store.list()
-    assert(type(bookmarks) == "table", "Bookmark store returned an invalid list")
-    local lines
-    lines, rows = bookmark_rows(bookmarks)
+  -- Read once per panel; a failure is shown and retried on the next press of 2.
+  local function read_messages()
+    if source and not source.error then return end
+    if not services.messages then
+      source = { error = "No coding agent in this pane. Open bookmarks from an agent pane to list your messages." }
+      return
+    end
+    local ok, result = pcall(services.messages)
+    if not ok then
+      source = { error = "Could not read your messages: " .. tostring(result):gsub("\n.*", "") }
+    elseif type(result) ~= "table" or type(result.messages) ~= "table" then
+      source = { error = "Could not read your messages: the agent returned no list." }
+    else
+      source = result
+    end
+  end
+
+  local function show(lines)
     vim.bo[buffer].modifiable = true
     vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
     vim.bo[buffer].modifiable = false
@@ -120,7 +170,33 @@ function M.open(target, store, services)
     vim.wo[win].wrap = false
     vim.wo[win].number = false
     vim.wo[win].cursorline = true
-    vim.wo[win].winbar = "Bookmarks %<· a add · e edit · x x remove"
+  end
+
+  local function render_messages()
+    local lines, count
+    lines, message_list, count = message_rows(source)
+    show(lines)
+    local folder = type(source.folder) == "string" and source.folder ~= "" and (" · " .. escape_bar(source.folder)) or ""
+    vim.wo[win].winbar = "Your messages %<" .. folder .. " · 1 bookmarks · Enter save as bookmark"
+    vim.wo[win].statusline = " Rex Bookmarks · "
+      .. (type(source.agent) == "string" and (escape_bar(source.agent) .. " · ") or "")
+      .. count .. (count == 1 and " message" or " messages")
+      .. (source.truncated == true and " · older messages not shown" or "") .. " · %l/%L "
+    vim.api.nvim_win_set_cursor(win, { math.min(state.message_row, #lines), 0 })
+  end
+
+  local function render(selected_id)
+    if state.tab == "messages" then
+      render_messages()
+      vim.api.nvim_set_current_win(win)
+      return
+    end
+    bookmarks = store.list()
+    assert(type(bookmarks) == "table", "Bookmark store returned an invalid list")
+    local lines
+    lines, rows = bookmark_rows(bookmarks)
+    show(lines)
+    vim.wo[win].winbar = "Bookmarks %<· 2 your messages · a add · e edit · x x remove"
     vim.wo[win].statusline = " Rex Bookmarks · " .. #bookmarks .. (#bookmarks == 1 and " item" or " items") .. " · %l/%L "
     local row = 3
     if selected_id then
@@ -138,8 +214,9 @@ function M.open(target, store, services)
     end
   end
 
-  local function edit(bookmark, on_cancel, on_saved)
-    local default = bookmark and bookmark.title or ""
+  -- seed prefills a new bookmark, such as one of your messages.
+  local function edit(bookmark, on_cancel, on_saved, seed)
+    local default = bookmark and bookmark.title or seed and seed.title or ""
     local title
     while true do
       local entered = vim.fn.input("Bookmark title: ", default)
@@ -150,7 +227,8 @@ function M.open(target, store, services)
       notify(message)
       default = entered
     end
-    local editor = scratch(bookmark and vim.split(bookmark.body, "\n", { plain = true }) or { "" })
+    local body = bookmark and bookmark.body or seed and seed.body
+    local editor = scratch(body and vim.split(body, "\n", { plain = true }) or { "" })
     vim.bo[editor].modifiable = true
     vim.bo[editor].modified = false
     vim.api.nvim_win_set_buf(win, editor)
@@ -229,18 +307,43 @@ function M.open(target, store, services)
     return detail
   end
 
+  local function only_bookmarks()
+    assert(state.tab == "bookmarks", "Press 1 to edit or remove bookmarks")
+  end
   mapping(buffer, "n", "<CR>", guarded(function()
-    local bookmark = rows[vim.api.nvim_win_get_cursor(win)[1]]
+    local row = vim.api.nvim_win_get_cursor(win)[1]
+    if state.tab == "messages" then
+      local message = message_list[row]
+      assert(message, "Select one of your messages first")
+      state.message_row = row
+      edit(nil, nil, function()
+        vim.notify("Saved as bookmark", vim.log.levels.INFO, { title = "Rex Bookmarks" })
+      end, { title = default_title(message.text), body = message.text })
+      return
+    end
+    local bookmark = rows[row]
     assert(bookmark, "Select a bookmark first")
     panel.detail = view(bookmark)
   end))
+  mapping(buffer, "n", "1", guarded(function()
+    state.tab = "bookmarks"
+    render()
+  end))
+  mapping(buffer, "n", "2", guarded(function()
+    read_messages()
+    if state.tab ~= "messages" then state.message_row = 3 end
+    state.tab = "messages"
+    render()
+  end))
   mapping(buffer, "n", "a", guarded(function() edit(nil) end))
   mapping(buffer, "n", "e", guarded(function()
+    only_bookmarks()
     local bookmark = rows[vim.api.nvim_win_get_cursor(win)[1]]
     assert(bookmark, "Select a bookmark first")
     edit(bookmark)
   end))
   mapping(buffer, "n", "x", guarded(function()
+    only_bookmarks()
     local bookmark = rows[vim.api.nvim_win_get_cursor(win)[1]]
     assert(bookmark, "Select a bookmark first")
     vim.cmd.redraw()
@@ -263,7 +366,7 @@ function M.open(target, store, services)
   return panel
 end
 
-function M.start(target)
+function M.start(target, extra)
   local store_script = directory .. "../integrations/bookmark_store.py"
   local function request(value)
     local result = vim.system({ "python3", store_script }, {
@@ -284,6 +387,7 @@ function M.start(target)
     end,
   }
   local services = {
+    messages = extra and extra.messages,
     quit = function() vim.cmd("qa!") end,
     copy = function(payload)
       core.copy_clipboard(target, payload, {
