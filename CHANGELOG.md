@@ -2,6 +2,12 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.19
+
+- Mark your last message in the reply list, and list the messages you typed in bookmarks tab `2`, so you can edit one and save it as a bookmark. Works with Claude Code/CUX, Codex, Antigravity, and Pi; reload Pi to get its new bridge.
+- Add opt-in `ios_placement = "overlay"` to open iPad views as a floating pane, as on the Mac, and opt-in `debug = true` to log which pane each open targeted. A second open now brings back the open view, keeping unsent notes.
+- List the palette actions as **Annotate** and **Bookmark** under **rex-annotation**.
+
 ## 0.2.18
 
 - Add Amber setup, Antigravity replies, remote bookmark copying, and richer reply navigation.
