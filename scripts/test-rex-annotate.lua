@@ -1143,6 +1143,60 @@ test("iPad overlay option, focusing an open view, and the opt-in debug record", 
   eq({}, queued)
 end)
 
+test("an iPad overlay asks the app to show its tab again once it runs, unless focus moved on", function()
+  local old_system, old_defer = vim.system, vim.defer_fn
+  local calls, focused, active = {}, "block:overlay", "window:source"
+  vim.defer_fn = function(fn) fn() end
+  vim.system = function(command, options, on_exit)
+    local method = command[6]
+    calls[#calls + 1] = { method, vim.json.decode(options.stdin) }
+    local stdout = "{}"
+    if method == "session.view" then
+      stdout = vim.json.encode({ active_window_id = active, windows = {
+        { window_id = "window:source", focused_block_id = focused } } })
+    end
+    on_exit({ code = 0, stdout = stdout })
+  end
+  local ok, err = pcall(function()
+    local view = dofile(root .. "annotate_view.lua")
+    local target = { ios = true, separate_tab = false, session_id = "session:test", window_id = "window:source",
+      block_id = "block:source", client_id = "client:ipad" }
+    local function run()
+      calls = {}
+      view.refocus_ios(target, "block:overlay")
+      vim.wait(200, function() return false end)
+      return vim.tbl_map(function(call) return call[1] end, calls)
+    end
+    local select = { client_id = "client:ipad", action = "session.select",
+      args = { session_id = "session:test", window_id = "window:source" }, timeout_ms = 3000 }
+
+    eq({ "session.view", "client.perform" }, run()) -- Focus is on the new pane: show the tab again.
+    eq(select, calls[2][2])
+
+    focused = "block:source" -- The app moved focus back to the source pane.
+    eq({ "session.view", "session.focus_block", "client.perform" }, run())
+    eq({ session_id = "session:test", block_id = "block:overlay" }, calls[2][2])
+    eq(select, calls[3][2])
+
+    focused = "block:other" -- You picked another pane.
+    eq({ "session.view" }, run())
+    focused, active = "block:overlay", "window:other" -- You went to another tab.
+    eq({ "session.view" }, run())
+
+    for _, change in ipairs({ { ios = false }, { separate_tab = true }, { remote = true } }) do
+      local saved = vim.deepcopy(target)
+      for key, value in pairs(change) do target[key] = value end
+      eq({}, run()) -- Mac, the iPad tab mode, and remote servers are left alone.
+      target = saved
+    end
+
+    vim.system = function() error("rex: command not found") end
+    view.refocus_ios(target, "block:overlay") -- A missing rex CLI is ignored, not shown as an error.
+  end)
+  vim.system, vim.defer_fn = old_system, old_defer
+  assert(ok, err)
+end)
+
 test("the debug record is written privately with no transcript text", function()
   local state = vim.fn.tempname()
   local old_state, old_data_home = vim.env.XDG_STATE_HOME, vim.env.XDG_DATA_HOME

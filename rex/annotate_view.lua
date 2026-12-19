@@ -1095,9 +1095,46 @@ local function write_debug(target)
   uv.fs_close(fd)
 end
 
+-- The iPad app sometimes keeps its keyboard on the old pane: the open action's request to show
+-- the tab can run before the palette has closed. Once this pane runs, ask the app again, unless
+-- you have moved on to another tab or pane. Runs in the background; failures are ignored.
+function M.refocus_ios(target, block)
+  if not (target.ios and not target.separate_tab and not target.remote and target.client_id and block) then return end
+  local function rex_call(method, args, on_result)
+    pcall(vim.system, { "rex", "--timeout", "3s", "api", "call", method, "-" },
+      { stdin = vim.json.encode(args), text = true, timeout = 4000 }, function(result)
+        vim.schedule(function() on_result(result) end)
+      end)
+  end
+  local function show_tab()
+    rex_call("client.perform", { client_id = target.client_id, action = "session.select",
+      args = { session_id = target.session_id, window_id = target.window_id }, timeout_ms = 3000 }, function() end)
+  end
+  vim.defer_fn(function()
+    rex_call("session.view", { session_id = target.session_id }, function(result)
+      if result.code ~= 0 then return end
+      local ok, view = pcall(vim.json.decode, result.stdout)
+      if not ok or type(view) ~= "table" or view.active_window_id ~= target.window_id then return end
+      for _, window in ipairs(view.windows or {}) do
+        if window.window_id == target.window_id then
+          if window.focused_block_id == block then
+            show_tab()
+          elseif window.focused_block_id == target.block_id then
+            -- The app moved focus back to the source pane; give it to this pane again first.
+            rex_call("session.focus_block", { session_id = target.session_id, block_id = block }, function(focused)
+              if focused.code == 0 then show_tab() end
+            end)
+          end
+        end
+      end
+    end)
+  end, 300)
+end
+
 function M.start(target)
   theme.apply()
   if type(target.debug) == "table" then pcall(write_debug, target) end
+  M.refocus_ios(target, vim.env.REX_BLOCK)
   -- Covers q, :quit/:qa, and the startup-error screen, but only after any
   -- discard confirmation has allowed exit. Never steal deliberately moved focus.
   vim.api.nvim_create_autocmd("VimLeavePre", { once = true, callback = function()
