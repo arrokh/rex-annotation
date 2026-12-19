@@ -10,8 +10,9 @@
 
 1. Start your agent normally in a Rex pane after [setup](setup.md).
 2. In the pane with the reply, press **Command+Shift+O** or **Ctrl+S, then o**.
-   You can also use the Rex palette action **Annotate Agent
-   Reply or Terminal Output**.
+   You can also use the Rex palette action **Annotate**, listed under
+   **rex-annotation** with **Bookmark**. On iPad, use the palette if the
+   shortcuts do nothing there.
 3. Use `j`/`k` or `/` search, then **Enter** to open a reply. Newest replies are
    first. Rows show a compact relative time and preview, not internal IDs. Press
    **Esc** in a reply to return to the list without losing saved notes.

@@ -305,7 +305,8 @@ function M.setup(opts)
   opts = opts or {}
   plugin_opts = opts
   rex.action{
-    name = "annotate_open", title = "Annotate Agent Reply or Terminal Output", category = "Annotations", args = {},
+    name = "annotate_open", title = "Annotate", category = "rex-annotation", args = {},
+    keywords = "annotations agent reply terminal output comment",
     description = "Pick an agent reply or capture terminal output; annotate, copy, insert, or send",
     run = function(ctx)
       return open_panel(ctx, { id = "annotation", title = "Annotation", block_label = "Annotation",
@@ -313,7 +314,8 @@ function M.setup(opts)
     end,
   }
   rex.action{
-    name = "bookmarks_open", title = "Bookmarks", category = "Bookmarks", args = {},
+    name = "bookmarks_open", title = "Bookmark", category = "rex-annotation", args = {},
+    keywords = "bookmarks saved messages snippets",
     description = "Browse, create, edit, and remove bookmarks shared across coding agents",
     run = function(ctx)
       return open_panel(ctx, { id = "bookmarks", title = "Bookmarks", block_label = "Bookmarks",
