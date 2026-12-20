@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.20
+
+- On iPad, open **Annotate** and **Bookmark** for the pane the iPad shows, not the pane Rex last focused, and return there on close. If the app moves focus back to the old pane twice right after opening, take it back twice.
+- Read replies in Claude Code panes that show a background session (`claude attach`, agent view), and in forked conversations that copied a compacted history.
+
 ## 0.2.19
 
 - Mark your last message in the reply list, and list the messages you typed in bookmarks tab `2`, so you can edit one and save it as a bookmark. Works with Claude Code/CUX, Codex, Antigravity, and Pi; reload Pi to get its new bridge.
