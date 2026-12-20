@@ -202,7 +202,10 @@ so a delayed old SessionEnd cannot remove a newer session's binding.
   the active path through a fork, including when it points to an opaque record;
   replies on other branches are excluded. Missing, stale, or fork-point markers,
   unresolved identities, and cycles still fail closed. No file-order or timestamp
-  guess is used.
+  guess is used. One exception: a forked (⑂) session copies its parent's
+  compacted history, and the copied compaction boundary's logical link can point
+  to its own descendant. Only that one link is cut, so the copy starts at the
+  boundary; a cycle through any other link still fails.
 - Multiple Codex rollback/fork files and rollouts with a `thread_rolled_back`
   event fail closed; undone replies are not exported as current history. These
   adapters do not claim Pi's in-memory active-branch API. Native transcript

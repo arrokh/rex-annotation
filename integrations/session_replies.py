@@ -406,12 +406,15 @@ def _validate_claude_graph(entries: List[Dict[str, Any]], allow_truncated_prefix
 
     parents = {}
     external_parents = {}
+    logical_links = set()
     for uid, entry in nodes.items():
         parent = entry["parentUuid"]
         # The explicit logical link joins archived history across compaction.
         # Summary text is never exported; this does not infer an active leaf.
         if parent is None and entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
             parent = entry.get("logicalParentUuid")
+            if parent is not None:
+                logical_links.add(uid)
         if parent is not None:
             parent = _require_token(parent, "Claude parent message id", 512)
             if parent not in nodes:
@@ -425,12 +428,20 @@ def _validate_claude_graph(entries: List[Dict[str, Any]], allow_truncated_prefix
 
     checked = set()
     for uid in nodes:
-        path = set()
+        path, on_path = [], set()
         current = uid
         while current is not None and current not in checked:
-            if current in path:
-                raise ReplyError("Claude transcript has a parent cycle")
-            path.add(current)
+            if current in on_path:
+                # A fork copies its parent's compacted history, and the copied boundary's
+                # logical link can name its own descendant. Only that one link is cut: the
+                # copied history then starts at the boundary. Any other cycle is refused.
+                cut = [node for node in path[path.index(current):] if node in logical_links]
+                if len(cut) != 1:
+                    raise ReplyError("Claude transcript has a parent cycle")
+                parents[cut[0]] = None
+                break
+            path.append(current)
+            on_path.add(current)
             current = parents[current]
         checked.update(path)
 
