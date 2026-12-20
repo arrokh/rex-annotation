@@ -39,19 +39,87 @@ local function inspect_client(ctx, source)
   error(err or "client.inspect failed", 0)
 end
 
+-- An RFC 3339 time in seconds since 1970, or nil. Rex trims trailing zeros from the fraction,
+-- so the text alone does not sort.
+local function rfc3339_seconds(text)
+  if type(text) ~= "string" then return nil end
+  local y, mo, d, h, mi, s, fraction, zone =
+    text:match("^(%d%d%d%d)-(%d%d)-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(%.?%d*)(.*)$")
+  if not y then return nil end
+  local offset = 0
+  if zone ~= "Z" and zone ~= "z" then
+    local sign, zh, zm = zone:match("^([+-])(%d%d):(%d%d)$")
+    if not sign then return nil end
+    offset = (sign == "-" and -1 or 1) * (tonumber(zh) * 3600 + tonumber(zm) * 60)
+  end
+  y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
+  if mo <= 2 then y = y - 1 end -- Days from the civil date: years start in March.
+  local era = math.floor(y / 400)
+  local year = y - era * 400
+  local day = math.floor((153 * (mo > 2 and mo - 3 or mo + 9) + 2) / 5) + d - 1
+  local days = era * 146097 + year * 365 + math.floor(year / 4) - math.floor(year / 100) + day - 719468
+  return days * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(s) + (tonumber("0" .. fraction) or 0) - offset
+end
+
+-- When the client last asked Rex to size this pane, or nil.
+local function size_requested_at(ctx, block_id)
+  local size = rex.call("com.superlogical.terminal.size", { session_id = ctx.session_id, block_id = block_id })
+  local newest
+  for _, request in ipairs(type(size) == "table" and size.desired or {}) do
+    local at = request.client_id == ctx.client_id and rfc3339_seconds(request.updated_at)
+    if at and (not newest or at > newest) then newest = at end
+  end
+  return newest
+end
+
+-- Rex gives an action the session's focused pane, which all clients share. Switching tabs on the
+-- iPad does not move it; only a tap on another pane of a split tab does. The iPad does take
+-- ownership of the panes it shows, and asks Rex to size them each time it shows their tab.
+local function ipad_shown_pane(ctx)
+  local panes, windows, count = {}, {}, 0
+  for _, block in ipairs(call("session.list_blocks", { session_id = ctx.session_id }).blocks or {}) do
+    if block.owner == ctx.client_id and block.placement == "placed" and block.window_id
+      and block.creator_name == "com.superlogical.terminal" then
+      if not windows[block.window_id] then windows[block.window_id], count = {}, count + 1 end
+      table.insert(windows[block.window_id], block.block_id)
+      panes[block.block_id] = true
+    end
+  end
+  if count == 0 then return ctx.block_id, "server" end
+  local window_id, from = next(windows), "ipad"
+  if count > 1 then
+    -- The iPad can keep a tab after you leave it (seen once an Annotate view closed there), and
+    -- two iPad windows show two tabs. The tab it asked to size last is the one it showed last.
+    local newest, tied
+    window_id, from = nil, "ipad-latest"
+    for id, ids in pairs(windows) do
+      for _, block_id in ipairs(ids) do
+        local at = size_requested_at(ctx, block_id)
+        if at and (not newest or at > newest) then
+          newest, window_id, tied = at, id, false
+        elseif at and at == newest and id ~= window_id then
+          tied = true
+        end
+      end
+    end
+    if not window_id or tied then return ctx.block_id, "server" end
+  end
+  local ids = windows[window_id]
+  if #ids == 1 then return ids[1], from end
+  for _, window in ipairs(call("session.view", { session_id = ctx.session_id }).windows or {}) do
+    if window.window_id == window_id and panes[window.focused_block_id] then return window.focused_block_id, from end
+  end
+  return ctx.block_id, "server"
+end
+
 local function local_target(ctx)
   if not ctx.session_id or not ctx.block_id or not ctx.client_id then
     error("Run Annotate from a Rex terminal pane", 0)
   end
-  local source = call("session.describe_block", { session_id = ctx.session_id, block_id = ctx.block_id }).block
+  local block_id = ctx.block_id
+  local source = call("session.describe_block", { session_id = ctx.session_id, block_id = block_id }).block
   local server = call("server.status", {})
   local client = inspect_client(ctx, source)
-  if source.creator_name ~= "com.superlogical.terminal" or not source.window_id then
-    error("Annotate needs a placed terminal pane", 0)
-  end
-  if not server.host_id or source.host_id ~= server.host_id then
-    error("Annotation requires the source pane to run on the Rex server host", 0)
-  end
   local platform = (client.info or {}).platform
   local principal = client.principal or {}
   local untagged_tailscale = principal.transport == "tailscale" and principal.kind == "tailscale"
@@ -61,6 +129,19 @@ local function local_target(ctx)
   local ios = platform == "ios" and untagged_tailscale
   if not local_mac and not remote_mac and not ios then
     error("Annotation supports local macOS or macOS/iOS clients connected through Tailscale", 0)
+  end
+  local pane_from
+  if ios and not (ctx.server and ctx.server ~= "") then
+    block_id, pane_from = ipad_shown_pane(ctx)
+    if block_id ~= ctx.block_id then
+      source = call("session.describe_block", { session_id = ctx.session_id, block_id = block_id }).block
+    end
+  end
+  if source.creator_name ~= "com.superlogical.terminal" or not source.window_id then
+    error("Annotate needs a placed terminal pane", 0)
+  end
+  if not server.host_id or source.host_id ~= server.host_id then
+    error("Annotation requires the source pane to run on the Rex server host", 0)
   end
   -- iPad keeps its own tab by default: floating layers did not take typing there.
   local ios_overlay = ios and plugin_opts.ios_placement == "overlay"
@@ -73,14 +154,15 @@ local function local_target(ctx)
     end
     local source_window, active = window(source.window_id), window(view.active_window_id)
     debug_record = {
-      origin = ctx.origin, platform = platform, client_id = ctx.client_id, block_id = ctx.block_id,
+      origin = ctx.origin, platform = platform, client_id = ctx.client_id, block_id = block_id,
       block_label = source.label, source_window_id = source.window_id, source_tab = source_window and source_window.label,
       active_window_id = view.active_window_id, active_tab = active and active.label,
       focused_block_id = active and active.focused_block_id,
+      server_block_id = ctx.block_id, pane_from = pane_from,
     }
   end
   return {
-    session_id = ctx.session_id, block_id = ctx.block_id,
+    session_id = ctx.session_id, block_id = block_id,
     window_id = source.window_id, client_id = ctx.client_id,
     clipboard = local_mac or remote_mac, separate_tab = ios and not ios_overlay, ios = ios,
     debug = debug_record,
@@ -182,11 +264,11 @@ end
 local function open_panel(ctx, panel)
   local target = local_target(ctx)
   if panel.mode then target.mode = panel.mode end
-  local key = (ctx.server or "local") .. "/" .. ctx.session_id .. "/" .. ctx.block_id .. "/" .. panel.id
+  local key = (ctx.server or "local") .. "/" .. ctx.session_id .. "/" .. target.block_id .. "/" .. panel.id
   if pending[key] then error("A " .. panel.title:lower() .. " view is already opening", 0) end
   pending[key] = true
   local ok, result = pcall(function()
-    local label = panel.block_label .. ": " .. ctx.block_id
+    local label = panel.block_label .. ": " .. target.block_id
     local blocks = call("session.list_blocks", { session_id = ctx.session_id }).blocks or {}
     for _, block in ipairs(blocks) do
       if block.label == label then return focus_existing(ctx, block, target) end

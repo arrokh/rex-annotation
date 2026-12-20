@@ -48,10 +48,17 @@ iPad, annotations and bookmarks open in a dedicated **Annotations** or
 **Bookmarks** tab by default, because typing did not reach a floating pane
 there. Set `ios_placement = "overlay"` to try the Mac-style floating pane at
 full width instead. The plugin then asks the iPad app to show the pane's tab
-again, so the keyboard moves into the new pane. If typing still goes to the old
-pane, tap the floating pane once. The help header wraps
+again, so the keyboard moves into the new pane, and takes focus back up to twice
+if the app returns it to the old pane within the first second. If typing still
+goes to the old pane, tap the floating pane once. The help header wraps
 without changing the reply text or quote positions. Closing it
 restores source focus only if you have not deliberately moved elsewhere.
+
+On iPad, a view opens for the pane the iPad shows. Rex gives a shortcut the
+pane focused on the server, and switching tabs on the iPad does not move that
+focus. So the plugin uses the panes the iPad has claimed to display. If the
+iPad holds panes in several tabs, it picks the tab the iPad showed last. In a
+split tab, it picks the pane you last tapped.
 
 If a view is already open for the pane, the shortcut brings it back instead of
 opening a second one, so its unsent notes stay.
@@ -62,7 +69,10 @@ Set `debug = true` in the plugin options. Each open then appends one line to
 `$XDG_STATE_HOME/rex-annotation/debug.log` (default: `~/.local/state`), in a
 `0600` file. A line holds the launch origin (key, palette, or API), client
 platform, target pane and tab, and the active tab and focused pane when the
-shortcut ran. It holds IDs and labels only, never reply or message text.
+shortcut ran. On iPad it also holds the pane Rex gave (`server_block_id`) and
+how the target was chosen (`pane_from`: `ipad` for the one tab the iPad holds,
+`ipad-latest` for the tab it showed last, `server` for Rex's pane). It holds
+IDs and labels only, never reply or message text.
 When the log reaches 1 MiB, it moves to `debug.log.1` and a new log starts.
 Delete both files when you are done.
 

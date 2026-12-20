@@ -1102,7 +1102,8 @@ test("iPad overlay option, focusing an open view, and the opt-in debug record", 
     called("session.set_layer_state"))
   eq({ origin = "palette", platform = "ios", client_id = "client:ipad", block_id = "block:source",
     block_label = "agent pane", source_window_id = "window:source", source_tab = "agent",
-    active_window_id = "window:source", active_tab = "agent", focused_block_id = "block:source" }, encoded.debug)
+    active_window_id = "window:source", active_tab = "agent", focused_block_id = "block:source",
+    server_block_id = "block:source", pane_from = "server" }, encoded.debug)
   -- The iPad app does not follow the server's focus by itself; it is asked to show the window again.
   eq({ { "session.select", { session_id = "session:test", window_id = "window:source" } } }, queued)
 
@@ -1143,13 +1144,130 @@ test("iPad overlay option, focusing an open view, and the opt-in debug record", 
   eq({}, queued)
 end)
 
+test("an iPad action opens on the pane the iPad shows, not the server's focused pane", function()
+  -- Recorded on Rex 1.0.1 with the iPad app 1.0.4-preview: switching tabs or tapping a pane on
+  -- the iPad never moved the session's focus, but the iPad took ownership of the panes it showed.
+  local actions, calls, queued, created, encoded = {}, {}, {}, nil, nil
+  local described = {
+    ["block:server"] = { label = "rex-annotation", window_id = "window:server", owner = "client:mac" },
+    ["block:shown"] = { label = "task management", window_id = "window:shown", owner = "client:ipad" },
+    ["block:left"] = { label = "left", window_id = "window:split", owner = "client:ipad" },
+    ["block:right"] = { label = "right", window_id = "window:split", owner = "client:ipad" },
+    ["block:other"] = { label = "lovina", window_id = "window:other", owner = "client:ipad" },
+  }
+  local blocks, requested = {}, {}
+  local function pane(id)
+    local block = vim.deepcopy(described[id])
+    block.block_id, block.creator_name, block.host_id, block.placement = id, "com.superlogical.terminal", "host:local", "placed"
+    return block
+  end
+  local view = { active_window_id = "window:server", windows = {
+    { window_id = "window:server", label = "rex-annotation", focused_block_id = "block:server", layers = {
+      { layer_id = "layer:server", kind = "tiled", blocks = { "block:server" }, layout = { block_id = "block:server", rect = { 0, 0, 1, 1 } } } } },
+    { window_id = "window:shown", label = "task management", focused_block_id = "block:shown", layers = {
+      { layer_id = "layer:shown", kind = "tiled", blocks = { "block:shown" }, layout = { block_id = "block:shown", rect = { 0, 0, 1, 1 } } } } },
+    { window_id = "window:split", label = "split", focused_block_id = "block:right", layers = {
+      { layer_id = "layer:split", kind = "tiled", blocks = { "block:left", "block:right" },
+        layout = { split = { before = { block_id = "block:left", rect = { 0, 0, 0.5, 1 } },
+          after = { block_id = "block:right", rect = { 0.5, 0, 0.5, 1 } } } } } } },
+    { window_id = "window:other", label = "lovina", focused_block_id = "block:other", layers = {
+      { layer_id = "layer:other", kind = "tiled", blocks = { "block:other" },
+        layout = { block_id = "block:other", rect = { 0, 0, 1, 1 } } } } },
+  } }
+  _G.rex = {
+    action = function(definition) actions[definition.name] = definition end,
+    bind = function() end,
+    client = { queue = function(action, args) queued[#queued + 1] = { action, args } end },
+    json = { encode = function(value) encoded = value; return vim.json.encode(value) end },
+    exec = function() return { ok = true } end,
+    call = function(method, args)
+      calls[#calls + 1] = { method, args }
+      if method == "session.describe_block" then return { block = pane(args.block_id) } end
+      if method == "server.status" then return { host_id = "host:local" } end
+      if method == "client.inspect" then return { client = { info = { platform = "ios" },
+        principal = { transport = "tailscale", kind = "tailscale" } } } end
+      if method == "session.list_blocks" then return { blocks = blocks } end
+      if method == "session.view" then return view end
+      if method == "com.superlogical.terminal.size" then
+        -- The Mac's request is newer but belongs to another client.
+        local desired = { { client_id = "client:mac", columns = 116, rows = 43, updated_at = "2026-12-20T16:50:00+07:00" } }
+        if requested[args.block_id] then
+          desired[2] = { client_id = "client:ipad", columns = 191, rows = 54, updated_at = requested[args.block_id] }
+        end
+        return { columns = 191, rows = 54, owner = "client:ipad", desired = desired }
+      end
+      if method == "session.new_layer" then created = args; return { layer_id = "layer:new", block_ids = { "block:new" } } end
+      if method == "session.set_layer_state" or method == "session.disown_block" then return {} end
+      error(method)
+    end,
+  }
+  local plugin = dofile(root .. "annotate.lua")
+  plugin.setup({ ios_placement = "overlay", debug = true })
+  local context = { session_id = "session:test", block_id = "block:server", client_id = "client:ipad", origin = "palette" }
+  local function open(owned)
+    blocks, created, encoded, queued = {}, nil, nil, {}
+    for _, id in ipairs(owned) do blocks[#blocks + 1] = pane(id) end
+    blocks[#blocks + 1] = pane("block:server")
+    actions.annotate_open.run(context, {})
+  end
+
+  open({ "block:shown" })
+  eq({ "block:shown", "window:shown", "window:shown" }, { encoded.block_id, encoded.window_id, created.window_id })
+  eq({ { "session.select", { session_id = "session:test", window_id = "window:shown" } } }, queued)
+  eq({ "block:shown", "block:server", "ipad" }, { encoded.debug.block_id, encoded.debug.server_block_id, encoded.debug.pane_from })
+
+  -- Recorded next: once that view closed, the iPad kept the tab through three tab switches, and
+  -- the server's focus stayed there. It asks for a pane's size each time it shows its tab.
+  context.block_id = "block:shown"
+  requested = { ["block:shown"] = "2026-12-20T16:43:19.336+07:00", ["block:other"] = "2026-12-20T16:43:39.114+07:00" }
+  open({ "block:shown", "block:other" })
+  eq({ "block:other", "window:other", "ipad-latest" }, { encoded.block_id, created.window_id, encoded.debug.pane_from })
+  -- Times compare as times: a zone, or a fraction with its trailing zeros trimmed.
+  requested = { ["block:shown"] = "2026-12-20T16:43:41+07:00", ["block:other"] = "2026-12-20T09:43:41.5Z" }
+  open({ "block:shown", "block:other" })
+  eq("block:other", encoded.block_id)
+  requested["block:other"] = "2026-12-20T09:43:40.9Z"
+  open({ "block:shown", "block:other" })
+  eq("block:shown", encoded.block_id)
+  -- No size requests, or the same time in two tabs: keep Rex's pane.
+  requested = {}
+  open({ "block:shown", "block:other" })
+  eq({ "block:shown", "server" }, { encoded.block_id, encoded.debug.pane_from })
+  requested = { ["block:shown"] = "2026-12-20T16:43:39+07:00", ["block:other"] = "2026-12-20T16:43:39+07:00" }
+  open({ "block:shown", "block:other" })
+  eq({ "block:shown", "server" }, { encoded.block_id, encoded.debug.pane_from })
+  context.block_id = "block:server"
+
+  -- In a split tab the iPad shows, the tab's focused pane is used, also when the iPad kept
+  -- another tab: both of a tab's panes are sized together.
+  open({ "block:left", "block:right" })
+  eq("block:right", encoded.block_id)
+  requested = { ["block:shown"] = "2026-12-20T16:43:19+07:00", ["block:left"] = "2026-12-20T16:43:48.231+07:00",
+    ["block:right"] = "2026-12-20T16:43:48.231+07:00" }
+  open({ "block:shown", "block:left", "block:right" })
+  eq({ "block:right", "ipad-latest" }, { encoded.block_id, encoded.debug.pane_from })
+
+  -- When the iPad owns Rex's pane, or owns none (an app that does not claim panes), Rex's pane is used.
+  described["block:server"].owner = "client:ipad"
+  open({})
+  eq({ "block:server", "window:server" }, { encoded.block_id, created.window_id })
+  described["block:server"].owner = "client:mac"
+  open({})
+  eq({ "block:server", "server" }, { encoded.block_id, encoded.debug.pane_from })
+end)
+
 test("an iPad overlay asks the app to show its tab again once it runs, unless focus moved on", function()
   local old_system, old_defer = vim.system, vim.defer_fn
-  local calls, timers, focused, active = {}, {}, "block:overlay", "window:source"
+  local calls, timers, focused, active, bounces = {}, {}, "block:overlay", "window:source", 0
   vim.defer_fn = function(fn, delay) timers[#timers + 1] = { fn = fn, delay = delay } end
   vim.system = function(command, options, on_exit)
     local method = command[6]
     calls[#calls + 1] = { method, vim.json.decode(options.stdin) }
+    if method == "session.focus_block" then
+      focused = vim.json.decode(options.stdin).block_id
+      -- The app moves focus back to the source pane once more after it is taken back.
+      if bounces > 0 then focused, bounces = "block:source", bounces - 1 end
+    end
     local stdout = "{}"
     if method == "session.view" then
       stdout = vim.json.encode({ active_window_id = active, windows = {
@@ -1184,7 +1302,21 @@ test("an iPad overlay asks the app to show its tab again once it runs, unless fo
 
     -- The app moved focus back to the source pane: the first check takes it back, the later one never does.
     focused = "block:source"
-    eq({ { "session.view", "session.focus_block", "client.perform" }, { "session.view" } }, run())
+    eq({ { "session.view", "session.focus_block", "client.perform" }, { "session.view", "client.perform" },
+      { "session.view", "client.perform" } }, run())
+    eq({ 300, 1200, 600 }, vim.tbl_map(function(timer) return timer.delay end, timers))
+
+    -- Recorded on the iPad: the app moved it back again 0.57-0.82 s after the view opened, so a
+    -- check 0.6 s after taking focus back takes it once more. Then it stays, and the tab is shown.
+    focused, bounces = "block:source", 1
+    eq({ { "session.view", "session.focus_block", "client.perform" }, { "session.view" },
+      { "session.view", "session.focus_block", "client.perform" } }, run())
+    eq("block:overlay", focused)
+    -- Never a third time: by then the move may be yours.
+    focused, bounces = "block:source", 2
+    eq({ { "session.view", "session.focus_block", "client.perform" }, { "session.view" },
+      { "session.view", "session.focus_block", "client.perform" } }, run())
+    eq("block:source", focused)
 
     focused = "block:other" -- You picked another pane.
     eq({ { "session.view" }, { "session.view" } }, run())
