@@ -139,6 +139,7 @@ Pi package whose extension is explicitly disabled is not reported healthy.
 | Codex hooks not ready | Rerun `rex-annotation install`; it trusts only its own hooks. Upgrade unsupported Codex versions. Do not bypass explicit policy. |
 | Pi bridge not loaded | Start a new Pi process, or deliberately reload only after reviewing session-only auth effects. Existing processes keep their loaded extension. |
 | No native reply binding | Check the configuration-directory overrides used by setup and the agent. New processes should run normally in a Rex pane. |
+| Claude background session (`claude attach`, agent view) | Update the plugin; it finds the session from the pane title. If two background sessions share that name, rename one with `/rename`. See [background sessions](../integrations/claude/README.md#background-sessions). |
 | Claude/CUX ambiguous branch | Update the plugin first. If it persists, report the redacted error: the adapter cannot prove one conversation. Do not rewrite the transcript or choose a file by recency. |
 | Older replies are missing, or history exceeds a limit | See [input limits](usage.md#privacy-and-limits). Native readers only load recent history; oversized inputs can fail. |
 | Paste/Send timeout | Inspect the original draft before retrying. The operation may already have happened; automatic retries are disabled. |
