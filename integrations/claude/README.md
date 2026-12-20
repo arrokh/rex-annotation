@@ -29,6 +29,26 @@ Stop refreshes metadata and SessionEnd removes only the matching registration.
 Subagent events cannot replace a foreground binding. Existing processes are not
 restarted or reloaded by installation.
 
+## Background sessions
+
+A Claude Code background session runs in Claude's daemon, outside the pane.
+A pane shows one through `claude attach <id>`, or after you move a session into
+agent view with **←**. Hooks for that session run in the daemon, so they never
+bind the pane. For each Annotate, the adapter instead finds the session the pane
+shows:
+
+1. Rex reports the pane title. The title must have been set by the pane's own
+   Claude process.
+2. `claude agents --json` lists the running sessions. When the title is the name
+   of the pane's own session, its hook binding is used as before.
+3. Otherwise, the one background session with that name is used, with its
+   transcript `<sessionId>.jsonl` under `$CLAUDE_CONFIG_DIR/projects`.
+
+Nothing is written for these sessions; each read and Send checks them again.
+If two background sessions have the same name, Annotate refuses to guess:
+rename one with `/rename`. A background session with no messages yet shows an
+empty reply list.
+
 ## CUX uses the same adapter
 
 CUX is a Claude launcher, not a fourth integration. Its foreground PTY wrapper

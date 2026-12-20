@@ -406,12 +406,15 @@ def _validate_claude_graph(entries: List[Dict[str, Any]], allow_truncated_prefix
 
     parents = {}
     external_parents = {}
+    logical_links = set()
     for uid, entry in nodes.items():
         parent = entry["parentUuid"]
         # The explicit logical link joins archived history across compaction.
         # Summary text is never exported; this does not infer an active leaf.
         if parent is None and entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
             parent = entry.get("logicalParentUuid")
+            if parent is not None:
+                logical_links.add(uid)
         if parent is not None:
             parent = _require_token(parent, "Claude parent message id", 512)
             if parent not in nodes:
@@ -425,12 +428,20 @@ def _validate_claude_graph(entries: List[Dict[str, Any]], allow_truncated_prefix
 
     checked = set()
     for uid in nodes:
-        path = set()
+        path, on_path = [], set()
         current = uid
         while current is not None and current not in checked:
-            if current in path:
-                raise ReplyError("Claude transcript has a parent cycle")
-            path.add(current)
+            if current in on_path:
+                # A fork copies its parent's compacted history, and the copied boundary's
+                # logical link can name its own descendant. Only that one link is cut: the
+                # copied history then starts at the boundary. Any other cycle is refused.
+                cut = [node for node in path[path.index(current):] if node in logical_links]
+                if len(cut) != 1:
+                    raise ReplyError("Claude transcript has a parent cycle")
+                parents[cut[0]] = None
+                break
+            path.append(current)
+            on_path.add(current)
             current = parents[current]
         checked.update(path)
 
@@ -1279,8 +1290,47 @@ def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Pa
     return current_path, current
 
 
+def _claude_background_binding(pid: int, rex_session: str, rex_block: str) -> Optional[Dict[str, Any]]:
+    """Bind the pane to the Claude background session it shows, or return None.
+
+    The record is never written: Claude's hooks for that session run in its daemon,
+    outside this pane, so every read and validation looks the session up again.
+    """
+    import claude_background
+    import native_scope
+
+    try:
+        info = native_scope._process_info(pid)
+    except (ReplyError, OSError):
+        return None
+    if native_scope._agent_path(info.path) != "claude":
+        return None
+    start_identity = _process_start_identity(pid)
+    shown = claude_background.shown_session(pid, info.path, rex_session, rex_block)
+    if shown is None:
+        return None
+    transcript, pending = claude_background.transcript_path(shown.get("sessionId"), shown.get("cwd"))
+    return {
+        "version": BINDING_VERSION,
+        "agent": "claude",
+        "pid": pid,
+        "process_start": start_identity,
+        "rex_session": rex_session,
+        "rex_block": rex_block,
+        "conversation_id": shown["sessionId"],
+        "transcript_path": transcript,
+        "pending": pending,
+        "background_pid": shown.get("pid"),
+    }
+
+
 def _current_or_recover_binding(pid: int, agent: str, rex_session: str, rex_block: str,
-                                allow_refresh: bool = False) -> Tuple[Path, Dict[str, Any]]:
+                                allow_refresh: bool = False) -> Tuple[Optional[Path], Dict[str, Any]]:
+    if agent == "claude":
+        background = _claude_background_binding(pid, rex_session, rex_block)
+        if background is not None:
+            return None, background
+        return _current_binding(pid, agent, rex_session, rex_block)
     if agent == "agy":
         if allow_refresh:
             try:
@@ -1312,7 +1362,13 @@ def _current_or_recover_binding(pid: int, agent: str, rex_session: str, rex_bloc
     return _recover_codex_binding(pid, rex_session, rex_block)
 
 
-def _ensure_binding_unchanged(path: Path, pid: int, record: Dict[str, Any]) -> None:
+def _ensure_binding_unchanged(path: Optional[Path], pid: int, record: Dict[str, Any]) -> None:
+    if path is None:
+        current = _claude_background_binding(pid, record["rex_session"], record["rex_block"])
+        if current is None or any(current.get(key) != record.get(key) for key in
+                                  ("process_start", "conversation_id", "transcript_path", "background_pid")):
+            raise ReplyError("Claude background session changed during validation")
+        return
     _validate_native_child(record)
     start_identity = _process_start_identity(pid)
     if start_identity != record.get("process_start"):
@@ -1329,7 +1385,11 @@ def _verified_binding(
     rex_block: str,
     conversation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    path, record = _current_binding(pid, agent, rex_session, rex_block)
+    background = _claude_background_binding(pid, rex_session, rex_block) if agent == "claude" else None
+    if background is not None:
+        path, record = None, background
+    else:
+        path, record = _current_binding(pid, agent, rex_session, rex_block)
     if conversation_id is not None and record.get("conversation_id") != conversation_id:
         raise ReplyError("bound conversation id changed")
     # Reading and validating the exact source is part of validation: an old binding
