@@ -35,6 +35,8 @@ Add to `~/.config/rex/init.lua` inside `amber.setup({ plugins = { ... } })`:
     background = "#161922",    -- floating layer backdrop matching the bundled theme
     render_markdown = true,    -- auto-use local render-markdown.nvim if installed (falls back to built-in highlighter; false to disable)
     summary = true,            -- async 1-line picker summaries via /usr/bin/fm (or { cmd = { ... } }, or false)
+    ios_placement = "tab",     -- iPhone/iPad: "tab" (default) or "overlay" (Mac-style floating pane, full width)
+    debug = false,             -- true: log which pane each open targeted to ~/.local/state/rex-annotation/debug.log
   },
 }
 ```

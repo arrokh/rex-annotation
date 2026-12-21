@@ -720,40 +720,27 @@ def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foregr
     active_title = _opencode_title_text(title_info, pid)
     cwd_tabs, global_tabs = _opencode_tabs_for_cwd(foreground_cwd)
 
-    if active_title:
-        for tab_group, label in ((cwd_tabs, "OpenCode tabs for this directory"), (global_tabs, "global OpenCode tabs")):
-            matched = sorted({tab["sessionID"] for tab in tab_group if tab.get("title") == active_title})
-            if len(matched) == 1:
-                return matched[0], db_path
-            if len(matched) > 1:
-                raise ReplyError("multiple {} match the active pane title; refusing to guess".format(label))
-        if foreground_cwd:
-            cwd_matches = _opencode_db_sessions(db_path, title=active_title, cwd=foreground_cwd)
-            if len(cwd_matches) == 1:
-                return cwd_matches[0], db_path
-            if len(cwd_matches) > 1:
-                raise ReplyError("multiple OpenCode sessions in this directory match the active pane title; refusing to guess")
-        all_matches = _opencode_db_sessions(db_path, title=active_title, cwd=None)
-        if len(all_matches) == 1:
-            return all_matches[0], db_path
-        if len(all_matches) > 1:
-            raise ReplyError("multiple OpenCode sessions match the active pane title; refusing to guess")
-        raise ReplyError("no OpenCode session matches the active pane title; start a turn and retry")
+    if not active_title:
+        raise ReplyError("OpenCode pane title does not identify a session; refusing to guess")
 
-    if cwd_tabs:
-        unique_tabs = sorted({tab["sessionID"] for tab in cwd_tabs})
-        if len(unique_tabs) == 1:
-            return unique_tabs[0], db_path
-        raise ReplyError("multiple OpenCode sessions are open for this directory; refusing to guess")
-
+    for tab_group, label in ((cwd_tabs, "OpenCode tabs for this directory"), (global_tabs, "global OpenCode tabs")):
+        matched = sorted({tab["sessionID"] for tab in tab_group if tab.get("title") == active_title})
+        if len(matched) == 1:
+            return matched[0], db_path
+        if len(matched) > 1:
+            raise ReplyError("multiple {} match the active pane title; refusing to guess".format(label))
     if foreground_cwd:
-        cwd_sessions = _opencode_db_sessions(db_path, cwd=foreground_cwd)
-        if len(cwd_sessions) == 1:
-            return cwd_sessions[0], db_path
-        if len(cwd_sessions) > 1:
-            raise ReplyError("multiple OpenCode sessions exist for this directory; refusing to guess")
-
-    raise ReplyError("no active OpenCode session found for this pane; start a turn and retry")
+        cwd_matches = _opencode_db_sessions(db_path, title=active_title, cwd=foreground_cwd)
+        if len(cwd_matches) == 1:
+            return cwd_matches[0], db_path
+        if len(cwd_matches) > 1:
+            raise ReplyError("multiple OpenCode sessions in this directory match the active pane title; refusing to guess")
+    all_matches = _opencode_db_sessions(db_path, title=active_title, cwd=None)
+    if len(all_matches) == 1:
+        return all_matches[0], db_path
+    if len(all_matches) > 1:
+        raise ReplyError("multiple OpenCode sessions match the active pane title; refusing to guess")
+    raise ReplyError("no OpenCode session matches the active pane title; start a turn and retry")
 
 
 def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:

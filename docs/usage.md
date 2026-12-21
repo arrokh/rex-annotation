@@ -10,8 +10,9 @@
 
 1. Start your agent normally in a Rex pane after [setup](setup.md).
 2. In the pane with the reply, press **Command+Shift+O** or **Ctrl+S, then o**.
-   You can also use the Rex palette action **Annotate Agent
-   Reply or Terminal Output**.
+   You can also use the Rex palette action **Annotate**, listed under
+   **rex-annotation** with **Bookmark**. On iPad, use the palette if the
+   shortcuts do nothing there.
 3. Use `j`/`k` or `/` search, then **Enter** to open a reply. Newest replies are
    first. Rows show a compact relative time and preview, not internal IDs. Press
    **Esc** in a reply to return to the list without losing saved notes.
@@ -19,6 +20,15 @@
    previous time you opened this conversation’s picker. It is not selectable.
    The marker stays put when you go back from a reply. It only updates when
    you open a new annotation pane, and is hidden if that reply is unavailable.
+   The **Your last message** divider shows where the last message you typed
+   sits among the replies: replies above it answer that message. It shows how
+   long ago you sent it, such as `── Your last message · 5m ──`. It sits at the
+   top when the agent has not answered yet. Agent-inserted text, such as task
+   notifications, slash-command output, and interrupt markers, does not count.
+   In Claude Code, a slash command the agent receives, such as a skill, counts
+   and is shown as you typed it (`/implement the plan`). Built-in commands
+   that run locally, such as `/model` or `/clear`, do not count.
+   The list's title bar shows the pane's folder, so you can check the target.
 4. Select a quote with `v` or `V`, then **Enter** to write a comment. Without a
    selection, Enter uses the current logical line, including a hard newline
    when one exists.
@@ -34,10 +44,37 @@ Reply detail styles Markdown headings, lists, quotes, fenced code, simple inline
 On Mac, the pane opens centered at half the Rex window’s width, like one pane in an
 even side-by-side split, regardless of the source pane’s width. Resize or
 maximize it in Rex and the UI adjusts to the available space. On iPhone and
-iPad, annotations open in a dedicated **Annotations** tab instead of a floating
-pane. The help header wraps
+iPad, annotations and bookmarks open in a dedicated **Annotations** or
+**Bookmarks** tab by default, because typing did not reach a floating pane
+there. Set `ios_placement = "overlay"` to try the Mac-style floating pane at
+full width instead. The plugin then asks the iPad app to show the pane's tab
+again, so the keyboard moves into the new pane, and takes focus back up to twice
+if the app returns it to the old pane within the first second. If typing still
+goes to the old pane, tap the floating pane once. The help header wraps
 without changing the reply text or quote positions. Closing it
 restores source focus only if you have not deliberately moved elsewhere.
+
+On iPad, a view opens for the pane the iPad shows. Rex gives a shortcut the
+pane focused on the server, and switching tabs on the iPad does not move that
+focus. So the plugin uses the panes the iPad has claimed to display. If the
+iPad holds panes in several tabs, it picks the tab the iPad showed last. In a
+split tab, it picks the pane you last tapped.
+
+If a view is already open for the pane, the shortcut brings it back instead of
+opening a second one, so its unsent notes stay.
+
+### Diagnose which pane a shortcut targeted
+
+Set `debug = true` in the plugin options. Each open then appends one line to
+`$XDG_STATE_HOME/rex-annotation/debug.log` (default: `~/.local/state`), in a
+`0600` file. A line holds the launch origin (key, palette, or API), client
+platform, target pane and tab, and the active tab and focused pane when the
+shortcut ran. On iPad it also holds the pane Rex gave (`server_block_id`) and
+how the target was chosen (`pane_from`: `ipad` for the one tab the iPad holds,
+`ipad-latest` for the tab it showed last, `server` for Rex's pane). It holds
+IDs and labels only, never reply or message text.
+When the log reaches 1 MiB, it moves to `debug.log.1` and a new log starts.
+Delete both files when you are done.
 
 ## What feedback looks like
 
@@ -73,12 +110,20 @@ to the screen you opened the note list from.
 
 From any supported coding-agent pane on the same Rex host, press **Ctrl+S,
 then `b`**.
-The panel is shared by Pi, Codex CLI, Claude Code/CUX, and other supported agents;
-it does not read the active agent's transcript. Move with `j`/`k`, search with
+The panel is shared by Pi, Codex CLI, Claude Code/CUX, and other supported agents.
+Opening it does not read the active agent's transcript. Move with `j`/`k`, search with
 `/`, press **Enter** to view, `a` to create, `e` to edit, and `x` then `x` to
 confirm removal. Press `q`/Esc to close or go back. Search matches the visible
 title and body preview. In a bookmark, `y` copies its text on Mac; clipboard copy
 is unavailable from iPhone/iPad.
+
+Press `2` to list the messages you typed in the current pane's conversation,
+newest first; press `1` to return to bookmarks. Only `2` reads the agent's
+transcript, once per panel. Select a message and press **Enter**: confirm or
+change the title (its first line), edit the text, then save it as a normal
+bookmark. The list returns to your messages so you can save another. Very long
+messages are cut to 256 KiB and marked `[cut]`; past 4 MiB, older messages are
+not listed. A pane without a supported agent shows a notice instead.
 
 Create and edit use a title prompt followed by a text editor. **Enter** saves;
 **Shift+Enter** adds a newline. `q` cancels and asks before discarding edits.
@@ -99,6 +144,8 @@ local user and is not synced between hosts.
 | Rex bookmark panel | `Ctrl+S`, then `b` | Open shared bookmarks from a supported agent pane |
 | Bookmark list | `j` / `k`, `/`, Enter | Move, search, and view a bookmark |
 | Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal |
+| Bookmark list | `1` / `2` | Show bookmarks / the messages you typed in this pane |
+| Your messages | Enter | Save the selected message as a bookmark after editing it |
 | Bookmark detail | `y`, `e`, `q` / Esc | Copy text, edit, or return to list (`y` is Mac only) |
 | Bookmark editor | Enter / Shift+Enter, `q` | Save / add a newline; cancel with a discard check |
 | Reply picker | `j` / `k`, `/`, Enter | Move, search, and open a reply |
@@ -179,8 +226,11 @@ See [required tools](setup.md#required-tools) for installation details.
   undo, shada, modelines, user Neovim config, or user plugins are loaded.
 - Copy deliberately moves the payload to your clipboard. Insert/Send moves it
   to your agent, which may persist it under that agent's own history settings.
-- Agent reply readers export assistant-visible text only. They exclude hidden
-  reasoning, user messages, system instructions, tools, images, and extension state.
+- Agent reply readers export assistant-visible text. They exclude hidden
+  reasoning, system instructions, tools, images, and extension state. They
+  also read the messages you typed: the reply list gets only your last
+  message's ID, time, and position. Full message text is read only when you
+  press `2` in bookmarks, and stays in that panel unless you save it.
 - Pi replies cap at **4 MiB and 5,000 replies**. Native readers load at most the
   latest **4 MiB and 5,000 transcript records** (plus Codex session metadata);
   older history is skipped. Oversized individual records fail visibly. Terminal

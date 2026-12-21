@@ -176,6 +176,28 @@ class ClaudeParallelToolsTests(unittest.TestCase):
         ])
         self.assertEqual([r["text"] for r in self.parse(rows)], ["Before tools.", "After tools. | é猫", "After compaction."])
 
+    def test_forked_compacted_history_starts_at_its_compact_boundary(self):
+        # A fork (⑂) copies its parent's compacted history. The copied boundary keeps
+        # the parent's logical link, which in the copy names the boundary's own descendant.
+        rows = [
+            entry("system", "compact", None, subtype="compact_boundary", logicalParentUuid="copied-context", isMeta=True),
+            entry("user", "compact-summary", "compact", "PRIVATE SUMMARY", isCompactSummary=True),
+            entry("assistant", "copied-answer", "compact-summary", [{"type": "text", "text": "Copied reply."}], "response-1"),
+            entry("attachment", "copied-context", "copied-answer", attachment={"type": "fixture"}),
+            entry("user", "fork-prompt", "copied-context", "Fork prompt"),
+            entry("assistant", "fork-answer", "fork-prompt", [{"type": "text", "text": "Fork reply."}], "response-2"),
+        ]
+        self.assertEqual([r["text"] for r in self.parse(rows)], ["Copied reply.", "Fork reply."])
+
+    def test_cycle_through_two_compact_links_is_still_rejected(self):
+        rows = [
+            entry("system", "compact-a", None, subtype="compact_boundary", logicalParentUuid="compact-b", isMeta=True),
+            entry("system", "compact-b", None, subtype="compact_boundary", logicalParentUuid="compact-a", isMeta=True),
+            entry("assistant", "answer", "compact-a", [{"type": "text", "text": "Reply."}], "response-1"),
+        ]
+        with self.assertRaisesRegex(replies.ReplyError, "parent cycle"):
+            self.parse(rows)
+
     def test_last_prompt_leaf_selects_active_branch_after_parallel_tool_results(self):
         rows = parallel_rows()
         rows.append(entry("assistant", "other-answer", "result-b", [{"type": "text", "text": "CURRENT BRANCH"}], "different-response"))

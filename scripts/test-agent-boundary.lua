@@ -17,6 +17,7 @@ local function call(method, args)
 end
 local function atomic_call(method, args)
   if method == "com.superlogical.terminal.process" then return process end
+  if method == "com.superlogical.terminal.modes" then return { modes = { { number = 2004, set = true } } } end
   assert(method == "com.superlogical.terminal.input")
   input_calls[#input_calls + 1] = args
   return {}
@@ -33,6 +34,16 @@ assert(not atomic_ok and #input_calls == 0)
 validations = 0
 core.send(atomic_call, target, original, "payload", nil, function() validations = validations + 1 end)
 assert(validations == 1 and #input_calls == 1 and input_calls[1].args.parts[1].paste == "payload" and input_calls[1].args.parts[2].key == "enter")
+-- Non-"method not found" errors (such as a timeout) from terminal.input must re-raise without falling back.
+local fallback_events = 0
+local timeout_ok, timeout_err = pcall(core.send, function(method)
+  if method == "com.superlogical.terminal.process" then return process end
+  if method == "com.superlogical.terminal.modes" then return { modes = { { number = 2004, set = true } } } end
+  if method == "com.superlogical.terminal.input" then error("Rex request timed out", 0) end
+  fallback_events = fallback_events + 1
+  return {}
+end, target, original, "payload", nil, function() end)
+assert(not timeout_ok and tostring(timeout_err):find("timed out", 1, true) and fallback_events == 0)
 -- Legacy block.event fallback (on servers without terminal.input) revalidates before paste and before Enter.
 validations = 0
 local sent, err = pcall(core.send, call, target, original, "payload", nil, function()
@@ -59,3 +70,14 @@ assert(observed[1] == "python3" and observed[2]:find("integrations/session_repli
 assert(observed[3] == "validate" and observed[5] == "codex")
 assert(observed[#observed] == "conversation")
 print("PASS native-session adapter uses explicit argv and the saved conversation identity")
+vim.system = function(command)
+  observed = command
+  return { wait = function() return { code = 0, stdout = '{"sessionId":"conversation","messages":[],"truncated":false}' } end }
+end
+response = core.agent_request(target, original, { op = "messages" })
+vim.system = system
+assert(response.messages and observed[3] == "messages", vim.inspect(observed))
+assert(not vim.tbl_contains(observed, "--include-prompts") and not vim.tbl_contains(observed, "--conversation"))
+local placed = core.identity({ foreground = { pid = 7, path = "/bin/codex", cwd = "/work/project" } })
+assert(placed.cwd == "/work/project", vim.inspect(placed))
+print("PASS the messages request reads the pane's typed messages and the identity keeps its folder")

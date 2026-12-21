@@ -4,7 +4,7 @@ import { mkdtemp, rm, lstat, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection } from 'node:net';
-import { renderBranch, renderReplies, startBridge, socketRoot } from '../bridge.js';
+import { renderBranch, renderReplies, renderMessages, lastMessage, capMessages, startBridge, socketRoot } from '../bridge.js';
 import rexAnnotate from '../extensions/index.js';
 
 const branch = [
@@ -46,6 +46,35 @@ test('reply list contains only visible assistant text in active-branch order', (
     { id: 'answer', timestamp: '2026-11-10T00:00:02Z', text: 'Final answer\nwith exact formatting' },
   ]);
   assert.doesNotMatch(JSON.stringify(replies), /SECRET|hidden|tool output|extension message/);
+});
+
+const conversation = [
+  { type: 'message', id: 'u1', timestamp: '2026-11-10T00:00:00Z', message: { role: 'user', content: 'First ask' } },
+  { type: 'message', id: 'a1', timestamp: '2026-11-10T00:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Answer one' }] } },
+  { type: 'message', id: 'u2', timestamp: '2026-11-10T00:00:02Z', message: { role: 'user', content: [
+    { type: 'text', text: 'Second\r\n\task \x1b[31mred\x1b[0m\x07' }, { type: 'image', data: 'HIDDEN' },
+  ] } },
+  { type: 'message', id: 'tool', message: { role: 'toolResult', content: 'tool output' } },
+  { type: 'message', id: 'a2', timestamp: '2026-11-10T00:00:03Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Answer two' }] } },
+  { type: 'custom_message', display: true, content: 'extension message' },
+  { type: 'message', id: 'blank', message: { role: 'user', content: '   ' } },
+];
+
+test('typed messages keep their lines and the last one is placed among the replies', () => {
+  assert.deepEqual(renderMessages(conversation), [
+    { id: 'u1', timestamp: '2026-11-10T00:00:00Z', text: 'First ask' },
+    { id: 'u2', timestamp: '2026-11-10T00:00:02Z', text: 'Second\n\task red' },
+  ]);
+  assert.deepEqual(lastMessage(conversation), { id: 'u2', timestamp: '2026-11-10T00:00:02Z', afterReplies: 1 });
+  assert.equal(lastMessage(conversation.filter(entry => entry.message?.role !== 'user')), undefined);
+});
+
+test('message list keeps the newest within its caps', () => {
+  const messages = Array.from({ length: 5 }, (_, index) => ({ id: `m${index}`, timestamp: '', text: 'x'.repeat(10) }));
+  assert.deepEqual(capMessages(messages, { totalBytes: 35 }).messages.map(item => item.id), ['m2', 'm3', 'm4']);
+  assert.equal(capMessages(messages, { totalBytes: 35 }).truncated, true);
+  const big = capMessages([{ id: 'big', timestamp: '', text: 'é'.repeat(10) }], { messageBytes: 7 });
+  assert.deepEqual(big, { messages: [{ id: 'big', timestamp: '', text: 'ééé', truncated: true }], truncated: false });
 });
 
 function request(socketPath, payload) {
@@ -95,9 +124,10 @@ test('Pi starts its bridge with REX_BLOCK alone and rejects a mismatched lookup'
 test('socket binds exact pane and current session; insert preserves newlines without submitting', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rex-pi-bridge-test-'));
   let editor = 'existing draft\n'; let session = 'conversation-one'; let idle = true;
+  let branchEntries = branch;
   const sent = [];
   const ctx = { mode: 'tui', hasUI: true, isIdle: () => idle, hasPendingMessages: () => false,
-    sessionManager: { getSessionId: () => session, getBranch: () => branch },
+    sessionManager: { getSessionId: () => session, getBranch: () => branchEntries },
     ui: { getEditorText: () => editor, setEditorText: text => { editor = text; } } };
   const bridge = await startBridge(() => ctx, { root, pid: process.pid, session: 'session:test', block: 'block:test',
     sendMessage: (text, options) => sent.push({ text, options }) });
@@ -111,6 +141,14 @@ test('socket binds exact pane and current session; insert preserves newlines wit
     const replies = await request(bridge.path, { ...binding, op: 'replies' });
     assert.equal(replies.ok, true); assert.equal(replies.sessionId, session);
     assert.deepEqual(replies.replies, [{ id: 'reply-1', timestamp: '', text: '| a | b |\n|---|---|\n| 1 | 2 |' }]);
+    assert.deepEqual(replies.lastMessage, { id: 'message-1', timestamp: '', afterReplies: 0 });
+    branchEntries = conversation;
+    const withLast = await request(bridge.path, { ...binding, op: 'replies' });
+    assert.deepEqual(withLast.lastMessage, { id: 'u2', timestamp: '2026-11-10T00:00:02Z', afterReplies: 1 });
+    const messages = await request(bridge.path, { ...binding, op: 'messages' });
+    assert.equal(messages.ok, true); assert.equal(messages.sessionId, session); assert.equal(messages.truncated, false);
+    assert.deepEqual(messages.messages.map(item => item.text), ['First ask', 'Second\n\task red']);
+    branchEntries = branch;
     const status = await request(bridge.path, { ...binding, op: 'status' });
     assert.equal(status.ok, true); assert.equal(status.sessionId, session); assert.equal(status.text, undefined);
     const payload = '# Terminal annotations\n\n> a | b\n\nFeedback: hi there';
@@ -153,4 +191,10 @@ test('a symlink socket directory is rejected without altering its target', async
     await assert.rejects(startBridge(() => null, { root: join(root, 'link'), pid: process.pid, session: 's', block: 'b' }), /Unsafe/);
     assert.equal((await lstat(join(root, 'real'))).mode & 0o777, 0o755);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a cut message ends on a character boundary and keeps a real replacement character', () => {
+  const cut = (text, messageBytes) => capMessages([{ id: 'm', timestamp: '', text }], { messageBytes }).messages[0];
+  assert.deepEqual(cut('a\uFFFDbc', 4), { id: 'm', timestamp: '', text: 'a\uFFFD', truncated: true });
+  assert.deepEqual(cut('aé', 2), { id: 'm', timestamp: '', text: 'a', truncated: true });
 });

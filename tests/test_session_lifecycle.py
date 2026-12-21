@@ -341,14 +341,28 @@ class LifecycleTests(unittest.TestCase):
                 with self.assertRaisesRegex(replies.ReplyError, "multiple .* refusing to guess"):
                     replies._recover_opencode_binding(pid, "owned-session", "owned-block")
 
-            # Wrong title owner PID ignores title and refuses multiple open tabs.
+            # Wrong title owner PID must fail closed even when only one tab/session exists.
+            (oc_state / "latest/tui/tabs.json").write_text(json.dumps({
+                "global": {"tabs": []},
+                "cwd": {work_a: {"tabs": [{"sessionID": "ses_one", "title": "LinkedIn outreach"}]}},
+            }))
             title_wrong_owner = {"title": "OC | LinkedIn outreach", "owner": {"pid": pid + 1, "name": "opencode"}}
             with mock.patch.dict(os.environ, env), \
                  mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
                  mock.patch.object(native_scope, "_run_rex_title", return_value=title_wrong_owner), \
                  mock.patch.object(native_scope, "_process_info", return_value=process_info):
-                with self.assertRaisesRegex(replies.ReplyError, "multiple OpenCode sessions.*refusing to guess"):
+                with self.assertRaisesRegex(replies.ReplyError, "pane title does not identify a session.*refusing to guess"):
                     replies._recover_opencode_binding(pid, "owned-session", "owned-block")
+
+            # Bare "OpenCode" title (e.g. switched to a brand-new session) must fail closed on both
+            # recovery and Send validation, never falling back to a single cwd tab or stored binding.
+            title_bare = {"title": "OpenCode", "owner": {"pid": pid, "name": "opencode"}}
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_run_rex_title", return_value=title_bare), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info):
+                with self.assertRaisesRegex(replies.ReplyError, "pane title does not identify a session.*refusing to guess"):
+                    replies._current_or_recover_binding(pid, "opencode", "owned-session", "owned-block")
 
 
 if __name__ == "__main__":

@@ -129,6 +129,7 @@ Start a new process deliberately after setup.
 
 ```sh
 python3 integrations/session_replies.py replies --agent codex --pid PID --session REX_SESSION --block REX_BLOCK
+python3 integrations/session_replies.py messages --agent codex --pid PID --session REX_SESSION --block REX_BLOCK
 python3 integrations/session_replies.py validate --agent codex --pid PID --session REX_SESSION --block REX_BLOCK --conversation ID
 ```
 
@@ -136,8 +137,33 @@ Use `--agent claude` for Claude Code. Replies are **oldest first**; Lua reverses
 them for the newest-first picker. Success is JSON:
 
 ```json
-{"sessionId":"conversation-id","replies":[{"id":"internal-id","timestamp":"2026-01-02T03:04:05Z","text":"Visible reply"}]}
+{"sessionId":"conversation-id","replies":[{"id":"internal-id","timestamp":"2026-01-02T03:04:05Z","text":"Visible reply"}],
+ "lastMessage":{"id":"message-id","timestamp":"2026-01-02T03:04:06Z","afterReplies":1}}
 ```
+
+`lastMessage` is present when you have typed a message. `afterReplies` counts
+replies that sort before it, with the same key as the reply list, so the picker
+draws its divider at that boundary. `messages` returns the text you typed,
+oldest first, with lines kept and terminal escapes removed:
+
+```json
+{"sessionId":"conversation-id","messages":[{"id":"message-id","timestamp":"2026-01-02T03:04:06Z","text":"Your message"}],"truncated":false}
+```
+
+A message over 256 KiB is cut and marked `"truncated": true`. Past 4 MiB or
+2,000 messages, the newest are kept and the list is marked `"truncated": true`.
+Agent-inserted user records are skipped: Claude task notifications, local
+slash commands and their output, bash mode, interrupt markers, compaction
+summaries and meta records; Codex AGENTS.md instructions and any Codex user
+block that is one XML-style element (`<environment_context>`, `<skill>`,
+`<user_action>`, `<recommended_plugins>`, and similar) or a lone tag around a
+pasted image. A message you type that is only one such element is skipped too.
+Claude messages sent while it works (queued-command attachments) count, and so
+does a slash command the agent received (its record is followed by the
+expanded instructions), listed as `/name text`.
+`<system-reminder>` blocks are removed from a message. A message with no
+usable time is listed with an empty `timestamp`, right after the entry before
+it in the transcript.
 
 `validate` exits successfully only if agent/PID/start/Rex/conversation/transcript
 still match. The Lua layer runs it before delivery and again between paste and
@@ -160,9 +186,10 @@ so a delayed old SessionEnd cannot remove a newer session's binding.
   Malformed, stale, oversized-record, mismatched and control-bearing input fails
   visibly. A truncated Claude prefix is accepted only when its remaining graph
   and active-leaf marker prove one unambiguous path.
-- Only known assistant-visible blocks are read: Claude `text`, Codex
+- Only known assistant-visible blocks are read as replies: Claude `text`, Codex
   `output_text`/`refusal` on visible channels. Hidden analysis/thinking, tools,
-  user messages, images, sidechains, summaries and unknown channels are excluded.
+  images, sidechains, summaries and unknown channels are excluded. Typed user
+  messages are read only as described for `lastMessage` and `messages`.
   Empty replies are skipped; terminal escapes are stripped.
 - Claude streams one assistant record per content block. Parallel tool results
   can point to their own tool-call records, so sibling UUID links alone are not
@@ -175,7 +202,10 @@ so a delayed old SessionEnd cannot remove a newer session's binding.
   the active path through a fork, including when it points to an opaque record;
   replies on other branches are excluded. Missing, stale, or fork-point markers,
   unresolved identities, and cycles still fail closed. No file-order or timestamp
-  guess is used.
+  guess is used. One exception: a forked (⑂) session copies its parent's
+  compacted history, and the copied compaction boundary's logical link can point
+  to its own descendant. Only that one link is cut, so the copy starts at the
+  boundary; a cycle through any other link still fails.
 - Multiple Codex rollback/fork files and rollouts with a `thread_rolled_back`
   event fail closed; undone replies are not exported as current history. These
   adapters do not claim Pi's in-memory active-branch API. Native transcript
