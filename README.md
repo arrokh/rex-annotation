@@ -8,7 +8,7 @@ into the original conversation’s draft. You can review the draft before sendin
 
 Rex Annotation is a keyboard-first plugin for [Rex](https://www.superlogical.com/rex)
 on **macOS**. It opens a Neovim annotation pane with a self-contained theme and
-supports **Antigravity (`agy`), Pi, Codex CLI, and Claude Code (including CUX)**.
+supports **Antigravity (`agy`), OpenCode (`opencode`), Pi, Codex CLI, and Claude Code (including CUX)**.
 Other terminal panes support copy-only annotation.
 A shared local bookmarks panel is also available with **Ctrl+S, then b**.
 
@@ -58,7 +58,7 @@ Then run `amber install` (which also wires detected agent hooks via `--hooks-onl
    rex-annotation status
    ```
 
-3. Open Rex and start `agy`, `pi`, `codex`, `claude`, or `cux` in a pane.
+3. Open Rex and start `agy`, `opencode`, `pi`, `codex`, `claude`, or `cux` in a pane.
    Once it has a reply, press your trigger key (default **Ctrl+S, then o**, or your configured `opts.key`).
 4. The newest reply opens immediately. Press **`Esc`** to open the Reply Picker
    with live Markdown preview (`Ctrl+D` / `Ctrl+U` scrolls preview; `Esc` again closes).

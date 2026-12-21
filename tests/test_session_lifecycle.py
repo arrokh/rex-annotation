@@ -251,6 +251,119 @@ class LifecycleTests(unittest.TestCase):
                 _, record = replies._recover_agy_binding(os.getpid(), "owned-session", "owned-block")
                 self.assertEqual(record["conversation_id"], first_id)
 
+    def test_opencode_recovery_resolves_pid_title_and_refuses_ambiguity(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            state = base / "state"
+            oc_data = base / "oc-data"
+            oc_state = base / "oc-state"
+            oc_data.mkdir()
+            (oc_state / "latest/tui").mkdir(parents=True)
+            db_path = oc_data / "opencode.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript("""
+                CREATE TABLE session_v2 (
+                    id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL,
+                    title TEXT, revert TEXT, time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL, time_archived INTEGER
+                );
+                CREATE TABLE session_message (
+                    id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+                    seq INTEGER NOT NULL, time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL, data TEXT NOT NULL
+                );
+                CREATE TABLE session_part (
+                    message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                    type TEXT NOT NULL, time_created INTEGER NOT NULL,
+                    time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+                    PRIMARY KEY (message_id, ordinal)
+                );
+            """)
+            work_a = str(base / "work-a")
+            work_b = str(base / "work-b")
+            conn.executemany(
+                "INSERT INTO session_v2 VALUES (?, NULL, ?, ?, NULL, 1000, 2000, NULL)",
+                [
+                    ("ses_one", work_b, "LinkedIn outreach"),
+                    ("ses_two", work_a, "Duplicate title"),
+                    ("ses_three", work_a, "Duplicate title"),
+                ],
+            )
+            conn.execute(
+                "INSERT INTO session_message VALUES ('m1', 'ses_one', 'assistant', 1, 1797530644595, 1797530644595, '{\"content\":[]}')"
+            )
+            conn.execute(
+                "INSERT INTO session_part VALUES ('m1', 'ses_one', 0, 'text', 1797530644595, 1797530644595, '{\"type\":\"text\",\"text\":\"Ready\"}')"
+            )
+            conn.commit()
+            conn.close()
+
+            (oc_state / "latest/tui/tabs.json").write_text(json.dumps({
+                "global": {"tabs": []},
+                "cwd": {
+                    work_a: {
+                        "tabs": [
+                            {"sessionID": "ses_one", "title": "LinkedIn outreach"},
+                            {"sessionID": "ses_two", "title": "Duplicate title"},
+                            {"sessionID": "ses_three", "title": "Duplicate title"},
+                        ]
+                    }
+                },
+            }))
+
+            pid = os.getpid()
+            start = replies._process_start_identity(pid)
+            process = {"last_exit": None, "foreground": {"pid": pid, "path": "/opt/opencode", "argv0": "opencode", "cwd": work_a}}
+            process_info = native_scope.ProcessInfo(pid, 1, os.geteuid(), start, "/opt/opencode")
+            env = {
+                "REX_ANNOTATION_STATE_DIR": str(state),
+                "OPENCODE_DATA_DIR": str(oc_data),
+                "OPENCODE_STATE_DIR": str(oc_state),
+            }
+
+            # Exact PID-owned terminal title disambiguates multiple tabs in tabs.json (even when session_v2.directory switched).
+            title_ok = {"title": "OC | LinkedIn outreach", "owner": {"pid": pid, "name": "opencode"}}
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_run_rex_title", return_value=title_ok), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info):
+                _, record = replies._recover_opencode_binding(pid, "owned-session", "owned-block")
+                self.assertEqual(record["conversation_id"], "ses_one")
+
+            # Duplicate titles in tabs.json must fail closed.
+            title_dup = {"title": "OC | Duplicate title", "owner": {"pid": pid, "name": "opencode"}}
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_run_rex_title", return_value=title_dup), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info):
+                with self.assertRaisesRegex(replies.ReplyError, "multiple .* refusing to guess"):
+                    replies._recover_opencode_binding(pid, "owned-session", "owned-block")
+
+            # Wrong title owner PID must fail closed even when only one tab/session exists.
+            (oc_state / "latest/tui/tabs.json").write_text(json.dumps({
+                "global": {"tabs": []},
+                "cwd": {work_a: {"tabs": [{"sessionID": "ses_one", "title": "LinkedIn outreach"}]}},
+            }))
+            title_wrong_owner = {"title": "OC | LinkedIn outreach", "owner": {"pid": pid + 1, "name": "opencode"}}
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_run_rex_title", return_value=title_wrong_owner), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info):
+                with self.assertRaisesRegex(replies.ReplyError, "pane title does not identify a session.*refusing to guess"):
+                    replies._recover_opencode_binding(pid, "owned-session", "owned-block")
+
+            # Bare "OpenCode" title (e.g. switched to a brand-new session) must fail closed on both
+            # recovery and Send validation, never falling back to a single cwd tab or stored binding.
+            title_bare = {"title": "OpenCode", "owner": {"pid": pid, "name": "opencode"}}
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(native_scope, "_run_rex_process", return_value=process), \
+                 mock.patch.object(native_scope, "_run_rex_title", return_value=title_bare), \
+                 mock.patch.object(native_scope, "_process_info", return_value=process_info):
+                with self.assertRaisesRegex(replies.ReplyError, "pane title does not identify a session.*refusing to guess"):
+                    replies._current_or_recover_binding(pid, "opencode", "owned-session", "owned-block")
+
 
 if __name__ == "__main__":
     unittest.main()

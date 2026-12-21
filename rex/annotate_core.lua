@@ -256,6 +256,8 @@ function M.identity(process)
       or argv0_base == "agy" or argv0_base == "antigravity"
       or fallback_base == "agy" or fallback_base == "antigravity" then
     agent = "Antigravity"
+  elseif base == "opencode" or argv0_base == "opencode" or fallback_base == "opencode" then
+    agent = "OpenCode"
   elseif base:match("^node") and (argv0 == "pi" or script:match("/pi%-coding%-agent/dist/.*cli%.js$")) then
     agent = "Pi"
   end
@@ -303,12 +305,34 @@ function M.send(call, target, original, payload, pi_send, validate_session)
     return pi_send(payload)
   end
   if validate_session then validate_session() end
+  -- Require bracketed paste (mode 2004) before both atomic and legacy sends:
+  -- Rex's terminal.input paste part converts newlines to carriage returns when
+  -- mode 2004 is off, which would split a multiline annotation across submits.
   local modes = call("com.superlogical.terminal.modes", args)
   local bracketed = false
   for _, mode in ipairs(modes.modes or {}) do
     if mode.number == 2004 and not mode.ansi and mode.set == true then bracketed = true end
   end
   assert(bracketed, "Destination does not enable bracketed paste; copy instead")
+  -- Atomic paste + Enter via com.superlogical.terminal.input (Rex >= 1.0.2-preview.1)
+  -- prevents other input or state drift between paste and submit.
+  local input_ok, input_result = pcall(call, "com.superlogical.terminal.input", {
+    session_id = target.session_id,
+    block_id = target.block_id,
+    args = {
+      parts = {
+        { paste = payload },
+        { key = "enter" },
+      },
+    },
+  })
+  if input_ok then return input_result end
+  local input_err = tostring(input_result)
+  if not (input_err:find("method not found", 1, true) and input_err:find('"input"', 1, true)) then
+    error(input_result, 0)
+  end
+  -- Older Rex servers without com.superlogical.terminal.input fall back to
+  -- bracketed paste + post-paste revalidation + Enter via block.event.
   call("block.event", { session_id = target.session_id, block_id = target.block_id,
     event = { type = "paste", payload = { text = payload } } })
   if validate_session then
@@ -363,9 +387,9 @@ function M.pi_request(target, pid, request)
   return response
 end
 
--- Native Codex/Claude/Antigravity adapters read only an explicitly registered or PID-verified transcript.
+-- Native Codex/Claude/Antigravity/OpenCode adapters read only an explicitly registered or PID-verified transcript.
 function M.agent_request(target, original, request)
-  local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy" }
+  local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy", OpenCode = "opencode" }
   local agent = original and agents[original.agent]
   assert(agent, "No supported native transcript adapter")
   assert(request.op == "replies" or request.op == "messages" or request.op == "validate",
