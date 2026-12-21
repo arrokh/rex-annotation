@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.21
+
+- Support OpenCode (`opencode`): read its replies and your typed messages from its local database, then insert or send feedback to the session the pane's title names. If the title names no session, or more than one session matches it, Annotate refuses instead of guessing.
+- On Rex 1.0.2 and later, Send pastes and presses Enter in one step, so no other input can land between them. Older Rex servers keep the separate paste and Enter. Send still requires bracketed paste.
+
 ## 0.2.20
 
 - On iPad, open **Annotate** and **Bookmark** for the pane the iPad shows, not the pane Rex last focused, and return there on close. If the app moves focus back to the old pane twice right after opening, take it back twice.
