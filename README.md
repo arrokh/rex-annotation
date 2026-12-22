@@ -79,5 +79,6 @@ Then run `amber install` (which also wires detected agent hooks via `--hooks-onl
 | Reuse text across agent panes | [Shared bookmarks](docs/usage.md#shared-bookmarks) |
 | Understand what stays local and where feedback goes | [Privacy and limits](docs/usage.md#privacy-and-limits) |
 | Compare other review tools | [Related projects](docs/related-tools.md): [Herdr Annotate](https://github.com/plannotator/herdr-annotate), [Plannotator](https://github.com/backnotprop/plannotator), [Plannotator TUI](https://github.com/plannotator/plannotator-tui) |
+| Find or list Rex plugins | [Rex Plugins](https://rexplugins.dev/) · [Get listed](https://rexplugins.dev/#get-listed) |
 
 [Report a bug](https://github.com/arrokh/rex-annotation/issues/new?template=bug_report.md) · [Contribute](docs/CONTRIBUTING.md) · [Security](docs/SECURITY.md) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/arrokh/rex-annotation/releases) · [MIT license](LICENSE)
