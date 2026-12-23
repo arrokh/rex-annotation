@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.27
+
+- Pi: messages from other agents and automatic goal continuations no longer count as yours, so "Your last message" and the bookmarks list are correct. Skill and goal commands are listed as you typed them, not with their full prompt. Restart or reload a running Pi to use this.
+
 ## 0.2.26
 
 - The reply list shows only the latest 25 replies again, so it opens fast for a conversation of any length. It reads further back only when the recent part holds fewer than 25. This replaces the full reply history of 0.2.25 and its 3-second limit.

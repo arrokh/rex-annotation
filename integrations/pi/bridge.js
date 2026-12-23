@@ -74,12 +74,30 @@ function isReply(entry) {
   return entry.type === 'message' && entry.message?.role === 'assistant'
     && stripVTControlCharacters(contentText(entry.message.content)).trim() !== '';
 }
+// Pi stores these as user messages, but another agent or an extension wrote them.
+const INJECTED = /^<(agent-message|pi_goal_continuation)\b[^>]*(?:\/>|>[\s\S]*<\/\1>)$/;
+// Pi's own skill format (parseSkillBlock), and the prompts pi-goal-x builds from a command.
+const SKILL = /^<skill name="([^"]+)" location="[^"]+">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/;
+const GOAL = /^\[GOAL CONFIRMATION focus=(goal|sisyphus)\]\n[\s\S]*?\n<goal_topic>\n([\s\S]*)\n<\/goal_topic>/;
+const GOAL_TWEAK = /^\[GOAL TWEAK DRAFT\]\n[\s\S]*?\nUser request:\n([\s\S]+)$/;
+/** What the person typed, for a message that Pi expanded; undefined when nobody typed it. */
+function beforeExpansion(text) {
+  if (INJECTED.test(text)) return undefined;
+  const command = (name, rest = '') => `/${name} ${rest}`.trim();
+  let match = SKILL.exec(text);
+  if (match) return command(`skill:${match[1]}`, match[2]);
+  match = GOAL.exec(text);
+  if (match) return command(match[1], match[2].startsWith('(no topic provided') ? '' : match[2]);
+  match = GOAL_TWEAK.exec(text);
+  if (match) return command('goal-tweak', match[1].startsWith('(ask what they want') ? '' : match[1]);
+  return text;
+}
 function typedText(entry) {
   if (entry.type !== 'message' || entry.message?.role !== 'user') return undefined;
   // Keep lines and tabs; drop terminal escapes and other control characters the bookmark store rejects.
   const text = stripVTControlCharacters(contentText(entry.message.content).replace(/\r\n?/g, '\n'))
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
-  return text || undefined;
+  return beforeExpansion(text) || undefined;
 }
 /** A typed message's id and time; the nth message without an id is `message-n`. */
 function messageIdentity(entry, n) {

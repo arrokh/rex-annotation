@@ -68,7 +68,9 @@ transcript-copy file, annotation handoff file, or automatic agent message.
 The reply list exports text blocks only. It excludes hidden thinking, tool
 calls/results, system instructions, extension state, and images. Your own typed
 messages are read only for `lastMessage` (ID, time, position) and, when you
-press `2` in bookmarks, for the `messages` list.
+press `2` in bookmarks, for the `messages` list. A skill or goal command is
+listed as you typed it, not as the prompt Pi built from it. Messages from other
+agents and automatic goal continuations are skipped.
 Real code/table pipes and multiline text are preserved. The list holds
 the latest 25 replies, up to 8 MiB encoded; one reply can be up to 4 MiB. Requests and responses are
 bounded in size/time; Neovim waits at most three seconds for the socket.
