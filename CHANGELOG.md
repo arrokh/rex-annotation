@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.22
+
+- Read the background session a CUX pane shows, including in `cux agents`, instead of reporting "No visible assistant replies" from the pane's old session.
+- Open Claude Code conversations where a skill loaded in the middle of a response, instead of refusing them with "ambiguous active branch".
+
 ## 0.2.21
 
 - Support OpenCode (`opencode`): read its replies and your typed messages from its local database, then insert or send feedback to the session the pane's title names. If the title names no session, or more than one session matches it, Annotate refuses instead of guessing.
