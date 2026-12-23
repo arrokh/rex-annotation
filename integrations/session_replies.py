@@ -374,16 +374,18 @@ def _claude_main_entry(entry: Dict[str, Any]) -> bool:
 
 
 def _claude_tool_context(entry: Dict[str, Any]) -> bool:
-    """Text Claude Code adds for a tool call, such as a loaded skill's instructions.
+    """Text Claude Code adds around a tool call: a loaded skill's instructions or an image's size.
 
     It can sit between two blocks of one API response, so it is a chain link, not a turn.
     """
     if entry.get("type") != "user" or entry.get("isMeta") is not True:
         return False
     source, message = entry.get("sourceToolUseID"), entry.get("message")
+    if entry.get("turnCompanion") is not True and not (isinstance(source, str) and source):
+        return False
     content = message.get("content") if isinstance(message, dict) else None
-    return (isinstance(source, str) and bool(source) and isinstance(content, (str, list))
-            and not any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content))
+    return isinstance(content, (str, list)) and not any(
+        isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
 
 
 def _claude_conversation_entry(entry: Dict[str, Any]) -> bool:
