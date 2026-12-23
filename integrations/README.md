@@ -181,11 +181,12 @@ so a delayed old SessionEnd cannot remove a newer session's binding.
   records `0600`, atomic replacement. `REX_ANNOTATION_STATE_DIR` overrides the
   state base for tests. Records contain IDs, transcript paths and process-start
   identity, never transcript or annotation text.
-- Native readers load the latest **32 MiB and 50,000 JSONL records**; Codex also
-  reads the first session-metadata record. Older history is skipped. If that
-  window is refused, for example over an old rewind, the latest 4 MiB and 5,000
-  records decide instead. `replies` returns the newest 5,000 replies, up to
-  8 MiB encoded. `validate` tries the smaller window first, so Send stays quick.
+- Native readers load the **full transcript**, up to its latest 1 GiB, and keep
+  only the fields they need. If that is refused, for example over an old rewind,
+  or takes over 3 seconds to read, the latest 32 MiB and 50,000 JSONL records decide, and
+  then the latest 4 MiB and 5,000. Codex also reads the first session-metadata
+  record. `replies` returns the newest 20,000 replies, up to 8 MiB encoded.
+  Registration and `validate` try the smallest window first, so Send stays quick.
   Malformed, stale, oversized-record, mismatched and control-bearing input fails
   visibly. A truncated Claude prefix is accepted only when its remaining graph
   and active-leaf marker prove one unambiguous path.

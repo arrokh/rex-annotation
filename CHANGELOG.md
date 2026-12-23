@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.25
+
+- List the full history of a long Claude Code, Codex, or Antigravity conversation, up to its newest 20,000 replies or 8 MiB of replies. Reading it needs much less memory than before. If the full history cannot be read safely, or takes over 3 seconds to read, Annotate uses the latest 32 MiB as before.
+- Pi: show the newest replies of a very long conversation instead of an error. Restart or reload a running Pi to use this.
+
 ## 0.2.24
 
 - List more of a long Claude Code, Codex, or Antigravity conversation: the latest 32 MiB instead of 4 MiB. If that much history cannot be read safely, Annotate uses the latest 4 MiB as before.

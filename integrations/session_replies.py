@@ -2,6 +2,7 @@
 """Exact-session reply bindings and native transcript readers for Rex Annotation."""
 
 import argparse
+import collections
 import datetime as _datetime
 import hashlib
 import json
@@ -10,18 +11,23 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
 MAX_TRANSCRIPT_ENTRIES = 5000
-# A long conversation is read through this wider window first. If that is refused, for
-# example over an old rewind, the recent window above decides on its own.
+# The reply list reads the full history first. If that is refused, for example over an old
+# rewind, the long window decides, and then the recent window above.
+FULL_TRANSCRIPT_BYTES = 1024 * 1024 * 1024
+FULL_TRANSCRIPT_ENTRIES = 1000000
+FULL_READ_SECONDS = 3  # On a busy machine a huge history gives way to the long window.
 LONG_TRANSCRIPT_BYTES = 32 * 1024 * 1024
 LONG_TRANSCRIPT_ENTRIES = 50000
+RECORD_BYTES = 32 * 1024 * 1024
 REPLIES_TOTAL_BYTES = 8 * 1024 * 1024  # Encoded; the Lua side accepts 12 MiB.
-REPLIES_COUNT = 5000
+REPLIES_COUNT = 20000
 REPLY_BYTES = 4 * 1024 * 1024
 BINDING_VERSION = 1
 CODEX_ROLLOUT = re.compile(
@@ -243,31 +249,139 @@ def _read_binding(path: Path) -> Dict[str, Any]:
         raise ReplyError("cannot read reply binding: {}".format(error))
 
 
-def _read_tail(stream: Any, file_size: int, budget: int) -> bytes:
-    start = max(0, file_size - budget)
-    truncated = start > 0
-    if truncated:
+def _transcript_lines(stream: Any, size: int, max_bytes: int, keep_first: bool):
+    """Yield (record number, raw line) for the newest max_bytes of a transcript.
+
+    Only the first `size` bytes are read, so an agent that keeps writing cannot add a
+    half-written record. A skipped prefix shows as a jump in the numbers.
+    """
+    number, position = 1, 0
+    if keep_first and size > max_bytes:
+        header = stream.readline(max_bytes + 1)
+        if len(header) > max_bytes or not header.endswith(b"\n"):
+            raise ReplyError("Codex session metadata exceeds the read limit")
+        yield number, header
+        number, position = 2, len(header)
+    start = max(position, size - (max_bytes - position))
+    if start > position:
+        number += 1
         stream.seek(start - 1)
-        starts_at_record = stream.read(1) == b"\n"
-    else:
-        starts_at_record = True
-    stream.seek(start)
-    data = stream.read(budget)
-    if truncated and not starts_at_record:
-        newline = data.find(b"\n")
-        if newline < 0:
-            raise ReplyError("latest transcript record exceeds 4 MiB")
-        data = data[newline + 1:]
-    if file_size and not data:
-        raise ReplyError("latest transcript record exceeds 4 MiB")
-    return data
+        # Drop the rest of a record that began before the window.
+        while True:
+            chunk = stream.readline(1024 * 1024)
+            if not chunk or chunk.endswith(b"\n"):
+                break
+        start = stream.tell()
+        if start >= size:
+            raise ReplyError("latest transcript record exceeds {} MiB".format(max_bytes // (1024 * 1024)))
+    remaining = size - start
+    while remaining > 0:
+        line = stream.readline(min(remaining, RECORD_BYTES + 1))
+        if not line:
+            raise ReplyError("transcript changed while it was read")
+        if len(line) > RECORD_BYTES:
+            raise ReplyError("transcript record exceeds the read limit")
+        remaining -= len(line)
+        yield number, line
+        number += 1
 
 
-def _open_transcript(path_text: str, agent: str, max_bytes: Optional[int] = None) -> Tuple[bytes, bool]:
-    max_bytes = MAX_TRANSCRIPT_BYTES if max_bytes is None else max_bytes
+def _parse_record(number: int, raw_line: bytes) -> Dict[str, Any]:
+    try:
+        line = raw_line.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ReplyError("transcript is not valid UTF-8: {}".format(error))
+    line = line[:-1] if line.endswith("\n") else line
+    line = line[:-1] if line.endswith("\r") else line
+    if not line:
+        raise ReplyError("transcript has an empty entry at line {}".format(number))
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise ReplyError("malformed transcript entry at line {}: {}".format(number, error))
+    if not isinstance(entry, dict) or not isinstance(entry.get("type"), str):
+        raise ReplyError("malformed transcript entry at line {}".format(number))
+    return entry
+
+
+def _pick(source: Dict[str, Any], names: Tuple[str, ...]) -> Dict[str, Any]:
+    return {name: source[name] for name in names if name in source}
+
+
+def _slim_blocks(content: Any, names: Tuple[str, ...]) -> Any:
+    if not isinstance(content, list):
+        return content
+    return [_pick(block, names) if isinstance(block, dict) else block for block in content]
+
+
+CLAUDE_FIELDS = ("type", "subtype", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "session_id",
+                 "timestamp", "isSidechain", "teamName", "agentId", "isMeta", "isCompactSummary",
+                 "isVisibleInTranscriptOnly", "sourceToolUseID", "turnCompanion", "apiBlockIndex", "leafUuid")
+CLAUDE_BLOCK_FIELDS = ("type", "text", "id", "tool_use_id")
+
+
+def _slim_claude(entry: Dict[str, Any]) -> Dict[str, Any]:
+    slim = _pick(entry, CLAUDE_FIELDS)
+    message, attachment = entry.get("message"), entry.get("attachment")
+    if entry["type"] in ("assistant", "user") and message is not None:
+        slim["message"] = message
+        if isinstance(message, dict):
+            slim["message"] = _pick(message, ("role", "id", "isMeta", "content"))
+            slim["message"]["content"] = _slim_blocks(message.get("content"), CLAUDE_BLOCK_FIELDS)
+    if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+        slim["attachment"] = _pick(attachment, ("type", "origin", "commandMode", "prompt"))
+        slim["attachment"]["prompt"] = _slim_blocks(attachment.get("prompt"), CLAUDE_BLOCK_FIELDS)
+    return slim
+
+
+def _slim_codex(entry: Dict[str, Any]) -> Dict[str, Any]:
+    slim = _pick(entry, ("type", "timestamp", "channel", "phase"))
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        slim["payload"] = payload
+        return slim
+    slim["payload"] = _pick(payload, ("type", "id", "role"))
+    if (entry["type"] == "response_item" and payload.get("type") == "message"
+            and payload.get("role") in ("user", "assistant")):
+        # A record without an id is named by the hash of all of it, so take that now.
+        found = payload.get("id") or entry.get("id")
+        slim["payload"].update(_pick(payload, ("channel", "phase")))
+        slim["payload"]["id"] = found if isinstance(found, str) else _entry_hash(entry)
+        slim["payload"]["content"] = _slim_blocks(payload.get("content"), ("type", "text", "refusal"))
+    return slim
+
+
+def _slim_agy(entry: Dict[str, Any]) -> Dict[str, Any]:
+    return entry if entry["type"] in ("USER_INPUT", "PLANNER_RESPONSE") else {"type": entry["type"]}
+
+
+# Tool output, images and hidden reasoning fill most of a transcript and are never listed.
+# Each record keeps only the fields its reader uses, so a long history needs little memory.
+SLIM_RECORD = {"claude": _slim_claude, "codex": _slim_codex, "agy": _slim_agy}
+
+
+# Claude also logs its own requests and file states, often as a third of a long transcript.
+# Such a record starts with its type, so it can be passed over without parsing it.
+CLAUDE_RECORD_TYPE = re.compile(rb'\{"type":"([A-Za-z-]+)"')
+CLAUDE_READ_TYPES = (b"assistant", b"user", b"summary", b"system", b"attachment", b"progress", b"last-prompt")
+
+
+def _unused_record(agent: str, line: bytes) -> bool:
+    kind = CLAUDE_RECORD_TYPE.match(line) if agent == "claude" else None
+    return kind is not None and kind.group(1) not in CLAUDE_READ_TYPES
+
+
+def _read_entries(path_text: str, agent: str, max_bytes: int,
+                  max_entries: Optional[int]) -> Tuple[List[Dict[str, Any]], bool]:
+    """Return the newest useful records of a transcript, and whether older ones were left out.
+
+    Codex also keeps its first record, which names the session.
+    """
     path = Path(path_text)
     if not path.is_absolute() or path.suffix != ".jsonl":
         raise ReplyError("registered transcript path must be an absolute .jsonl file")
+    keep_first = agent == "codex"
+    slim = SLIM_RECORD[agent]
     try:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or path.is_symlink():
@@ -279,21 +393,23 @@ def _open_transcript(path_text: str, agent: str, max_bytes: Optional[int] = None
             flags |= os.O_NOFOLLOW
         fd = os.open(str(path), flags)
         with os.fdopen(fd, "rb") as stream:
-            file_size = os.fstat(stream.fileno()).st_size
-            if file_size <= max_bytes:
-                data = stream.read(max_bytes + 1)
-                if len(data) > max_bytes:
-                    raise ReplyError("transcript grew beyond the read limit")
-                return data, False
-
-            header = b""
-            if agent == "codex":
-                stream.seek(0)
-                header = stream.readline(max_bytes + 1)
-                if len(header) > max_bytes or not header.endswith(b"\n"):
-                    raise ReplyError("Codex session metadata exceeds the 4 MiB read limit")
-            tail = _read_tail(stream, file_size, max_bytes - len(header))
-            return header + tail, True
+            size = os.fstat(stream.fileno()).st_size
+            lines = _transcript_lines(stream, size, max_bytes, keep_first)
+            first = next(lines, None) if keep_first else None
+            if max_entries is not None:
+                # Pick the newest records before parsing, so a bad older one does not matter.
+                lines = collections.deque(lines, maxlen=max_entries)
+            entries = [] if first is None else [slim(_parse_record(*first))]
+            deadline = time.monotonic() + FULL_READ_SECONDS
+            previous, truncated = len(entries), False
+            for number, line in lines:
+                if max_entries is None and (len(entries) >= FULL_TRANSCRIPT_ENTRIES or time.monotonic() > deadline):
+                    raise ReplyError("transcript is too long to read in full")
+                truncated = truncated or number != previous + 1
+                previous = number
+                if not _unused_record(agent, line):
+                    entries.append(slim(_parse_record(number, line)))
+            return entries, truncated
     except ReplyError:
         raise
     except FileNotFoundError:
@@ -302,43 +418,13 @@ def _open_transcript(path_text: str, agent: str, max_bytes: Optional[int] = None
         raise ReplyError("cannot read registered transcript: {}".format(error))
 
 
-def _jsonl_entries(data: bytes, preserve_first: bool = False,
-                   max_entries: Optional[int] = None) -> Tuple[List[Dict[str, Any]], bool]:
-    max_entries = MAX_TRANSCRIPT_ENTRIES if max_entries is None else max_entries
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise ReplyError("transcript is not valid UTF-8: {}".format(error))
-    raw_lines = text.split("\n")
-    if raw_lines and raw_lines[-1] == "":
-        raw_lines.pop()
-    entry_limit = max_entries + (1 if preserve_first else 0)
-    truncated = len(raw_lines) > entry_limit
-    if truncated:
-        if preserve_first:
-            raw_lines = raw_lines[:1] + raw_lines[-max_entries:]
-        else:
-            raw_lines = raw_lines[-max_entries:]
-    entries = []
-    for number, raw_line in enumerate(raw_lines, 1):
-        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
-        if not line:
-            raise ReplyError("transcript has an empty entry at line {}".format(number))
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise ReplyError("malformed transcript entry at line {}: {}".format(number, error))
-        if not isinstance(entry, dict) or not isinstance(entry.get("type"), str):
-            raise ReplyError("malformed transcript entry at line {}".format(number))
-        entries.append(entry)
-    return entries, truncated
+CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # Unicode Cc, except newline and tab.
 
 
 def _clean_visible_text(text: str) -> str:
     text = ANSI_ESCAPE.sub("", text)
-    for char in text:
-        if char not in "\n\t" and unicodedata.category(char) == "Cc":
-            raise ReplyError("visible assistant text contains control characters")
+    if CONTROL_CHARACTER.search(text):
+        raise ReplyError("visible assistant text contains control characters")
     return text
 
 
@@ -373,7 +459,7 @@ def _claude_session_matches(entries: List[Dict[str, Any]], path: Path, conversat
         value = entry.get("sessionId")
         if value is None:
             value = entry.get("session_id")
-        if value is not None:
+        if value is not None and not (isinstance(value, str) and value in seen):
             seen.add(_require_token(value, "Claude transcript session id", 512))
     if seen and seen != {conversation_id}:
         raise ReplyError("Claude transcript session id does not match the active binding")
@@ -867,12 +953,10 @@ def _claude_queued_prompt(entry: Dict[str, Any]) -> Optional[str]:
     return _claude_text(attachment.get("prompt"))
 
 
-def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_prefix: bool = False,
-                    include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
-                    max_entries: Optional[int] = None):
-    entries, truncated_by_count = _jsonl_entries(data, max_entries=max_entries)
+def _claude_replies(path: Path, conversation_id: str, entries: List[Dict[str, Any]], truncated: bool = False,
+                    include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
     _claude_session_matches(entries, path, conversation_id)
-    active_message_ids = _validate_claude_graph(entries, allow_truncated_prefix=truncated_prefix or truncated_by_count)
+    active_message_ids = _validate_claude_graph(entries, allow_truncated_prefix=truncated)
 
     replies_with_order = []
     used_ids = set()
@@ -960,10 +1044,8 @@ def _codex_session_matches(entries: List[Dict[str, Any]], conversation_id: str) 
         raise ReplyError("Codex transcript session id does not match the active binding")
 
 
-def _codex_replies(path: Path, conversation_id: str, data: bytes,
-                   include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
-                   max_entries: Optional[int] = None):
-    entries, _ = _jsonl_entries(data, preserve_first=True, max_entries=max_entries)
+def _codex_replies(conversation_id: str, entries: List[Dict[str, Any]],
+                   include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
     _codex_session_matches(entries, conversation_id)
     if any(entry.get("type") == "event_msg" and isinstance(entry.get("payload"), dict)
            and entry["payload"].get("type") == "thread_rolled_back" for entry in entries):
@@ -1035,10 +1117,8 @@ def _codex_replies(path: Path, conversation_id: str, data: bytes,
     return replies_with_order if keyed else [reply for _, _, reply in replies_with_order]
 
 
-def _agy_replies(path: Path, conversation_id: str, data: bytes,
-                 include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
-                 max_entries: Optional[int] = None):
-    entries, _ = _jsonl_entries(data, max_entries=max_entries)
+def _agy_replies(conversation_id: str, entries: List[Dict[str, Any]],
+                 include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
     replies_with_order = []
     used_ids = set()
     last_prompt = None
@@ -1330,10 +1410,11 @@ def _opencode_replies(path: Path, conversation_id: str,
 def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
                       include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
                       recent_first: bool = False):
-    """Read the newest part of a transcript, through the long or the recent window.
+    """Read a transcript through the widest window that proves one conversation.
 
-    Either window may prove the conversation on its own: the long one can include an old
-    rewind the recent one leaves out, and the recent one can cut off a needed parent.
+    Any window may prove it on its own: a wide one can include an old rewind that a
+    narrow one leaves out, and a narrow one can cut off a needed parent. `recent_first`
+    starts with the narrowest: enough, and quick, when only the conversation is checked.
     """
     if agent not in ("claude", "codex", "agy", "opencode"):
         raise ReplyError("unsupported agent: " + agent)
@@ -1342,7 +1423,7 @@ def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
     if agent == "opencode":
         return _opencode_replies(path, conversation_id, **options)
     recent = (MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_ENTRIES)
-    windows = [(LONG_TRANSCRIPT_BYTES, LONG_TRANSCRIPT_ENTRIES), recent]
+    windows = [(FULL_TRANSCRIPT_BYTES, None), (LONG_TRANSCRIPT_BYTES, LONG_TRANSCRIPT_ENTRIES), recent]
     if recent_first:
         windows.reverse()
     recent_error = None
@@ -1350,13 +1431,13 @@ def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
         found = [] if messages is not None else None
         options["messages"] = found
         try:
-            data, truncated_prefix = _open_transcript(transcript_path, agent, window[0])
+            entries, truncated = _read_entries(transcript_path, agent, *window)
             if agent == "claude":
-                result = _claude_replies(path, conversation_id, data, truncated_prefix, max_entries=window[1], **options)
+                result = _claude_replies(path, conversation_id, entries, truncated, **options)
             elif agent == "agy":
-                result = _agy_replies(path, conversation_id, data, max_entries=window[1], **options)
+                result = _agy_replies(conversation_id, entries, **options)
             else:
-                result = _codex_replies(path, conversation_id, data, max_entries=window[1], **options)
+                result = _codex_replies(conversation_id, entries, **options)
         except ReplyError as error:
             if window == recent:
                 recent_error = error
@@ -1515,7 +1596,8 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
                 raise
         else:
             if Path(existing_record["transcript_path"]).is_file():
-                _parse_transcript("codex", existing_record["transcript_path"], existing_record["conversation_id"])
+                _parse_transcript("codex", existing_record["transcript_path"], existing_record["conversation_id"],
+                                  recent_first=True)
                 return existing_path, existing_record
         daemon_transcripts = native_scope._open_codex_daemon_rollouts(foreground_cwd)
         if not daemon_transcripts:
@@ -1538,7 +1620,7 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
         conversation_id = str(uuid.UUID(match.group(4)))
     except ValueError:
         raise ReplyError("foreground Codex rollout has an invalid thread id")
-    _parse_transcript("codex", str(transcript), conversation_id)
+    _parse_transcript("codex", str(transcript), conversation_id, recent_first=True)
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Codex session changed during transcript recovery")
@@ -1592,7 +1674,7 @@ def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Pa
     if not transcript_str:
         raise ReplyError("no Antigravity transcript is open by the foreground PID; start a turn and retry")
     transcript = Path(transcript_str).resolve(strict=True)
-    _parse_transcript("agy", str(transcript), conversation_id)
+    _parse_transcript("agy", str(transcript), conversation_id, recent_first=True)
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Antigravity process changed during transcript recovery")

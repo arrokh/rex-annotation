@@ -37,21 +37,34 @@ export function renderBranch(entries) {
 }
 export function renderReplies(entries) {
   const replies = [];
-  let bytes = 0;
   for (const entry of entries) {
-    if (entry.type !== 'message' || entry.message?.role !== 'assistant') continue;
-    const text = stripVTControlCharacters(contentText(entry.message.content));
-    if (!text.trim()) continue;
-    bytes += Buffer.byteLength(text);
-    if (bytes > LIMIT) throw new Error('Pi replies exceed 4 MiB; no partial list was returned');
+    if (!isReply(entry)) continue;
     replies.push({
       id: typeof entry.id === 'string' ? entry.id : `reply-${replies.length + 1}`,
       timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-      text,
+      text: stripVTControlCharacters(contentText(entry.message.content)),
     });
-    if (replies.length > 5000) throw new Error('Pi reply list exceeds 5,000 entries; no partial list was returned');
   }
   return replies;
+}
+export const REPLIES_TOTAL_BYTES = 8 * 1024 * 1024; // Encoded; the Lua side accepts 12 MiB.
+export const REPLIES_COUNT = 20000;
+/** Keep the newest replies that fit, and count `last` against them. */
+export function capReplies(replies, last, { totalBytes = REPLIES_TOTAL_BYTES, replyBytes = LIMIT, count = REPLIES_COUNT } = {}) {
+  let start = replies.length; let used = 0;
+  while (start > 0 && replies.length - start < count) {
+    const reply = replies[start - 1];
+    const newest = start === replies.length;
+    if (Buffer.byteLength(reply.text) > replyBytes) {
+      if (newest) throw new Error('Latest Pi reply exceeds 4 MiB');
+      break;
+    }
+    used += Buffer.byteLength(JSON.stringify(reply));
+    if (!newest && used > totalBytes) break;
+    start -= 1;
+  }
+  return { replies: replies.slice(start),
+    lastMessage: last && { ...last, afterReplies: Math.max(0, last.afterReplies - start) } };
 }
 export const MESSAGE_BYTES = 256 * 1024;
 export const MESSAGES_TOTAL_BYTES = 4 * 1024 * 1024;
@@ -151,7 +164,7 @@ export async function startBridge(getContext, options) {
           socket.end(JSON.stringify({ ok: true, pid, sessionId, text: renderBranch(ctx.sessionManager.getBranch()) }));
         } else if (request.op === 'replies') {
           const entries = ctx.sessionManager.getBranch();
-          socket.end(JSON.stringify({ ok: true, pid, sessionId, replies: renderReplies(entries), lastMessage: lastMessage(entries) }));
+          socket.end(JSON.stringify({ ok: true, pid, sessionId, ...capReplies(renderReplies(entries), lastMessage(entries)) }));
         } else if (request.op === 'messages') {
           socket.end(JSON.stringify({ ok: true, pid, sessionId, ...capMessages(renderMessages(ctx.sessionManager.getBranch())) }));
         } else if (request.op === 'status') {

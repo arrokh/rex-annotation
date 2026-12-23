@@ -231,12 +231,11 @@ See [required tools](setup.md#required-tools) for installation details.
   also read the messages you typed: the reply list gets only your last
   message's ID, time, and position. Full message text is read only when you
   press `2` in bookmarks, and stays in that panel unless you save it.
-- Pi replies cap at **4 MiB and 5,000 replies**. Native readers load the
-  latest **32 MiB and 50,000 transcript records** (plus Codex session metadata)
-  and list at most the newest 5,000 replies; older history is skipped. If that
-  much history cannot be read safely, they use the latest 4 MiB and 5,000
-  records. OpenCode reads its newest 5,000 records. Terminal snapshots cap at
-  4 MiB.
+- The reply list shows the newest **20,000 replies, up to 8 MiB**, of the full
+  conversation. For Claude Code, Codex, and Antigravity, a history that cannot be
+  read safely, or takes over 3 seconds to read, is cut to its latest 32 MiB, and then to
+  its latest 4 MiB. OpenCode reads its newest 5,000 records. Terminal snapshots
+  cap at 4 MiB.
 - Native registrations store private IDs, paths, and process identity, not copied
   replies or feedback. Pi uses a private UID/PID-local Unix socket.
 - The **Last opened** marker persists locally under
