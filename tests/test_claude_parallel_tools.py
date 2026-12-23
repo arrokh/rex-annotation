@@ -61,8 +61,7 @@ class ClaudeParallelToolsTests(unittest.TestCase):
                 entry("user", "other", "start", "Abandoned request"),
                 entry("assistant", "answer", "active", [{"type": "text", "text": "Done"}], "r2"),
                 {"type": "last-prompt", "sessionId": SESSION, "leafUuid": "answer"}]
-        data = "".join(json.dumps(row) + "\n" for row in rows).encode()
-        result = replies._claude_replies(self.path, SESSION, data, include_prompts=True)
+        result = replies._claude_replies(self.path, SESSION, rows, include_prompts=True)
         self.assertEqual([r["prompt"] for r in result], ["Root", "Active request"])
 
     def test_interleaved_parallel_tool_results_keep_all_visible_text(self):
@@ -77,10 +76,53 @@ class ClaudeParallelToolsTests(unittest.TestCase):
         with self.assertRaises(replies.ReplyError):
             self.parse(tail)
         byte_limit = sum(len((json.dumps(row) + "\n").encode()) for row in tail)
-        with mock.patch.multiple(replies, MAX_TRANSCRIPT_BYTES=byte_limit, LONG_TRANSCRIPT_BYTES=byte_limit):
+        with mock.patch.multiple(replies, MAX_TRANSCRIPT_BYTES=byte_limit, LONG_TRANSCRIPT_BYTES=byte_limit,
+                                 FULL_TRANSCRIPT_BYTES=byte_limit):
             self.assertEqual([r["text"] for r in self.parse(rows)], ["After tools. | é猫"])
-        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=len(tail), LONG_TRANSCRIPT_ENTRIES=len(tail)):
+        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=len(tail), LONG_TRANSCRIPT_ENTRIES=len(tail),
+                                 FULL_TRANSCRIPT_ENTRIES=0):
             self.assertEqual([r["id"] for r in self.parse(rows)], ["answer"])
+
+    def test_full_history_is_read_unless_it_is_too_long(self):
+        rows = parallel_rows()
+        rows[0]["toolUseResult"] = "x" * 4096
+        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=1, LONG_TRANSCRIPT_ENTRIES=3):
+            self.assertEqual([r["id"] for r in self.parse(rows)], ["intro", "answer"])
+            # Too many records, too slow, or one huge old record: the long window decides.
+            for limit in ({"FULL_TRANSCRIPT_ENTRIES": 5}, {"FULL_READ_SECONDS": -1}, {"RECORD_BYTES": 2048, "LONG_TRANSCRIPT_BYTES": 2048}):
+                with self.subTest(limit=limit), mock.patch.multiple(replies, **limit):
+                    self.assertEqual([r["id"] for r in self.parse(rows)], ["answer"])
+
+    def test_records_keep_only_the_fields_that_are_used(self):
+        rows = [entry("user", "ask", None, [{"type": "text", "text": "Question"},
+                                            {"type": "image", "source": {"data": "SECRET"}}], toolUseResult="SECRET"),
+                entry("assistant", "reply", "ask", [{"type": "thinking", "thinking": "SECRET"},
+                                                    {"type": "text", "text": "Answer"}], "r1"),
+                entry("attachment", "file", "reply", attachment={"type": "file", "content": "SECRET"}),
+                {"type": "api-request-blob", "sessionId": SESSION, "body": "SECRET"}]
+        self.parse(rows)
+        with self.path.open("a") as stream:
+            stream.write('{"type":"api-request-blob","body":"SECRET"}\n')
+        entries, truncated = replies._read_entries(str(self.path), "claude", 1024 * 1024, None)
+        # A log record is passed over when it starts with its type, and slimmed otherwise.
+        self.assertEqual([item["type"] for item in entries], ["user", "assistant", "attachment", "api-request-blob"])
+        self.assertFalse(truncated)
+        self.assertNotIn("SECRET", json.dumps(entries))
+        self.assertEqual(replies.read_conversation("claude", str(self.path), SESSION)[1][0]["text"], "Question")
+
+    def test_growing_transcript_is_read_up_to_its_size_at_the_start(self):
+        rows = parallel_rows()
+        self.parse(rows)
+        real = os.fstat
+
+        def grow(fd):
+            info = real(fd)
+            with open(self.path, "ab") as stream:
+                stream.write(b'{"type":"assis')
+            return info
+        with mock.patch.object(replies.os, "fstat", side_effect=grow):
+            result = replies._parse_transcript("claude", str(self.path), SESSION)
+        self.assertEqual([r["id"] for r in result], ["intro", "answer"])
 
     def test_long_window_reads_past_the_recent_one(self):
         rows = parallel_rows()

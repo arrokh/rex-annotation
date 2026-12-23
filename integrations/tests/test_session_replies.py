@@ -306,6 +306,22 @@ class SessionRepliesTests(unittest.TestCase):
             result = replies._parse_transcript("codex", str(path), CODEX_ID)
         self.assertEqual([item["id"] for item in result], ["older", "latest"])
 
+    def test_codex_record_without_an_id_keeps_its_name(self):
+        # Bookmarks save this id, so it must stay the hash of the complete record.
+        rows = [{"timestamp":"2026-01-02T03:04:05.000Z", "type":"session_meta", "payload":{"id":CODEX_ID}},
+                {"timestamp":"2026-01-02T03:04:06.000Z", "type":"response_item", "extra":1,
+                 "payload":{"type":"message", "role":"user", "content":[
+                     {"type":"input_text", "text":"Look"}, {"type":"input_image", "image_url":"data:IMAGE"}]}},
+                {"timestamp":"2026-01-02T03:04:07.000Z", "type":"response_item", "extra":2,
+                 "payload":{"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"Done"}]}}]
+        path = Path(self.temporary.name) / "no-ids.jsonl"
+        path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        listed, messages, _ = replies.read_conversation("codex", str(path), CODEX_ID)
+        self.assertEqual([listed[0]["id"], messages[0]["id"]],
+                         [replies._entry_hash(rows[2]), replies._entry_hash(rows[1])])
+        entries, _ = replies._read_entries(str(path), "codex", 1024 * 1024, None)
+        self.assertNotIn("IMAGE", json.dumps(entries))
+
     def test_reply_list_keeps_the_newest_replies_and_the_divider(self):
         items = [{"id":str(n), "timestamp":"t", "text":"x" * 10} for n in range(5)]
         last = {"id":"m", "timestamp":"t", "afterReplies":4}

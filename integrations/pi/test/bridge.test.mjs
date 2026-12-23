@@ -4,7 +4,7 @@ import { mkdtemp, rm, lstat, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection } from 'node:net';
-import { renderBranch, renderReplies, renderMessages, lastMessage, capMessages, startBridge, socketRoot } from '../bridge.js';
+import { renderBranch, renderReplies, capReplies, renderMessages, lastMessage, capMessages, startBridge, socketRoot } from '../bridge.js';
 import rexAnnotate from '../extensions/index.js';
 
 const branch = [
@@ -173,14 +173,30 @@ test('socket binds exact pane and current session; insert preserves newlines wit
   }
 });
 
-test('oversized history and reply lists fail visibly instead of truncating', () => {
+test('an oversized snapshot fails visibly instead of truncating', () => {
   assert.throws(() => renderBranch([{ type: 'message', message: { role: 'user', content: 'x'.repeat(4 * 1024 * 1024) } }]), /exceeds 4 MiB/);
-  assert.throws(() => renderReplies([{ type: 'message', message: {
-    role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(4 * 1024 * 1024 + 1) }],
-  } }]), /exceed 4 MiB/);
-  assert.throws(() => renderReplies(Array.from({ length: 5001 }, (_, index) => ({
-    type: 'message', id: String(index), message: { role: 'assistant', content: 'ok' },
-  }))), /5,000 entries/);
+});
+
+test('a long reply list keeps the newest replies and the divider position', () => {
+  const reply = n => ({ type: 'message', message: { role: 'assistant', content: `reply ${n}` } });
+  const entries = [1, 2, 3, 4].map(reply);
+  entries.splice(3, 0, { type: 'message', id: 'typed', message: { role: 'user', content: 'question' } });
+  const cap = options => {
+    const { replies, lastMessage: last } = capReplies(renderReplies(entries), lastMessage(entries), options);
+    return [replies.map(item => item.text), last.afterReplies];
+  };
+  assert.deepEqual(cap(), [['reply 1', 'reply 2', 'reply 3', 'reply 4'], 3]);
+  assert.deepEqual(cap({ count: 2 }), [['reply 3', 'reply 4'], 1]);
+  assert.deepEqual(cap({ count: 1 }), [['reply 4'], 0]);
+  const size = Buffer.byteLength(JSON.stringify(renderReplies(entries)[0]));
+  assert.deepEqual(cap({ totalBytes: 2 * size }), [['reply 3', 'reply 4'], 1]);
+  assert.deepEqual(cap({ totalBytes: 1 }), [['reply 4'], 0]);
+  // Ids without a native one count from the start, so they do not change when older replies are dropped.
+  assert.equal(capReplies(renderReplies(entries), undefined, { count: 1 }).replies[0].id, 'reply-4');
+  assert.deepEqual(capReplies([], undefined), { replies: [], lastMessage: undefined });
+  const huge = [reply(1), reply('x'.repeat(4 * 1024 * 1024)), reply(3)];
+  assert.deepEqual(capReplies(renderReplies(huge), undefined).replies.map(item => item.text), ['reply 3']);
+  assert.throws(() => capReplies(renderReplies(huge.slice(0, 2)), undefined), /Latest Pi reply exceeds 4 MiB/);
 });
 
 test('a symlink socket directory is rejected without altering its target', async () => {
