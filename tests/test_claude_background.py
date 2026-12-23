@@ -181,6 +181,38 @@ class ClaudeBackgroundTests(unittest.TestCase):
         self.assertIn("native child process changed or exited", errors)
         self.listed.assert_not_called()
 
+    def own_pane_replies(self, **failure):
+        """Read a pane whose hook binding is an old session, while one lookup step fails."""
+        own_id = "8490d50f-e71a-4345-9400-d0cb2e71540a"
+        own = self.transcript(own_id, "Own")
+        replies.register_binding("claude", self.pid, "owned-session", "owned-block", own_id, str(own))
+        title = {"title": SHOWN_NAME, "owner": {"pid": self.pid, "name": "2.1.353"}}
+        output, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(native_scope, "_run_rex_query", **failure.get("title", {"return_value": title})), \
+             mock.patch.object(claude_background.os, "access", return_value=True), \
+             mock.patch.object(claude_background.subprocess, "run", **failure.get("agents", {})), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = replies.main(["replies", "--agent", "claude", "--pid", str(self.pid),
+                                 "--session", "owned-session", "--block", "owned-block"])
+        return code, output.getvalue(), errors.getvalue()
+
+    def test_lookup_timeout_is_reported_instead_of_showing_an_old_session(self):
+        for failure in ({"title": {"side_effect": replies.ReplyTimeout("slow")}},
+                        {"agents": {"side_effect": subprocess.TimeoutExpired("claude", 5)}}):
+            with self.subTest(failure=failure):
+                code, output, errors = self.own_pane_replies(**failure)
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("could not check in time which Claude session this pane shows", errors)
+
+    def test_unsupported_lookup_still_uses_the_hook_binding(self):
+        # An older Rex has no title method, and an older Claude rejects `agents --json`.
+        for failure in ({"title": {"side_effect": replies.ReplyError("exit 1")}},
+                        {"agents": {"return_value": mock.Mock(returncode=1, stdout=b"")}}):
+            with self.subTest(failure=failure):
+                code, output, errors = self.own_pane_replies(**failure)
+                self.assertEqual(code, 0, errors)
+                self.assertEqual(self.replies_of(output)[1], ["Own answer.", "Second answer."])
+
     def test_messages_tab_reads_the_shown_session(self):
         self.transcript(SHOWN_ID, "Background")
         code, output, errors = self.run_cli(SHOWN_NAME, [self.background(SHOWN_ID, SHOWN_NAME)], "messages")

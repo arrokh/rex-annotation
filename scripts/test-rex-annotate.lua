@@ -1029,6 +1029,9 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
       calls[#calls + 1] = command[6]
       return reply({ foreground = { pid = 4242, path = "/opt/homebrew/bin/codex", cwd = "/work/app" } })
     end
+    if command[1] == "python3" and command[2]:find("bookmark_store.py", 1, true) then
+      return reply({ bookmarks = {} }) -- A slow real process here would open the error screen instead.
+    end
     if command[1] == "python3" and command[2]:find("session_replies.py", 1, true) then
       calls[#calls + 1] = command[3]
       if command[3] == "messages" then
@@ -1058,6 +1061,8 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
     view.start({ mode = "bookmarks", session_id = "session:test", block_id = "block:source",
       client_id = "client:local", clipboard = true })
     eq({}, calls) -- Bookmarks open without reading the agent.
+    local opened = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert(opened:find("No bookmarks yet", 1, true), opened)
     vim.fn.feedkeys("2", "xt")
     eq({ "com.superlogical.terminal.process", "messages" }, calls)
     assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("Ship it", 1, true))
@@ -1405,12 +1410,14 @@ test("bookmark startup loads the private list without querying the current agent
   vim.env.XDG_DATA_HOME = state
   vim.system = function(command, options)
     assert(command[1] ~= "rex", "bookmarks must not query an agent or Rex process API")
-    return old_system(command, options)
+    -- This runs the real store. Its 5 s limit is for people waiting, not for a busy CI runner.
+    return old_system(command, vim.tbl_extend("force", options, { timeout = 60000 }))
   end
   local ok, err = pcall(function()
     dofile(root .. "annotate_view.lua").start({ mode = "bookmarks", session_id = "session:test",
       block_id = "block:source", client_id = "client:local", clipboard = true })
-    assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("No bookmarks yet", 1, true))
+    local opened = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    assert(opened:find("No bookmarks yet", 1, true), opened)
   end)
   vim.system, vim.env.XDG_DATA_HOME = old_system, old_data_home
   for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do

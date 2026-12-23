@@ -60,7 +60,7 @@ local system = vim.system
 local observed
 vim.system = function(command, options)
   observed = command
-  assert(options.timeout == 8000)
+  assert(options.timeout == 20000)
   return { wait = function() return { code = 0, stdout = '{"sessionId":"conversation","replies":[]}' } end }
 end
 local response = core.agent_request(target, original, { op = "validate", sessionId = "conversation" })
@@ -70,6 +70,11 @@ assert(observed[1] == "python3" and observed[2]:find("integrations/session_repli
 assert(observed[3] == "validate" and observed[5] == "codex")
 assert(observed[#observed] == "conversation")
 print("PASS native-session adapter uses explicit argv and the saved conversation identity")
+vim.system = function() return { wait = function() return { code = 124, stdout = "", stderr = "" } end } end
+local finished, slow = pcall(core.agent_request, target, original, { op = "replies" })
+vim.system = system
+assert(not finished and tostring(slow):find("timed out; notes kept", 1, true), tostring(slow))
+print("PASS a native-session check that times out says so")
 vim.system = function(command)
   observed = command
   return { wait = function() return { code = 0, stdout = '{"sessionId":"conversation","messages":[],"truncated":false}' } end }

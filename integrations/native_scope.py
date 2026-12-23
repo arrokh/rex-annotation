@@ -15,11 +15,12 @@ import time
 from collections import namedtuple
 from typing import Any, Dict, List, Optional
 
-from session_replies import ReplyError, _require_token
+from session_replies import ReplyError, ReplyTimeout, _require_token
 
 MAX_REX_OUTPUT = 64 * 1024
 MAX_OPEN_FILES_OUTPUT = 128 * 1024
 REX_TIMEOUT_SECONDS = 1.6
+REX_CLI_TIMEOUT_SECONDS = 1
 OPEN_FILES_TIMEOUT_SECONDS = 1.5
 MAX_ANCESTRY_DEPTH = 64
 CODEX_ROLLOUT = re.compile(
@@ -747,7 +748,7 @@ def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
     executable = shutil.which("rex")
     if not executable:
         raise ReplyError("cannot locate the Rex executable")
-    command = [executable, "--autostart=false", "--timeout", "1s", *arguments]
+    command = [executable, "--autostart=false", "--timeout", "{}s".format(REX_CLI_TIMEOUT_SECONDS), *arguments]
     try:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, close_fds=True, env=environ)
@@ -755,7 +756,8 @@ def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
         raise ReplyError("cannot query the Rex foreground process: {}".format(error))
 
     output = bytearray()
-    deadline = time.monotonic() + REX_TIMEOUT_SECONDS
+    started = time.monotonic()
+    deadline = started + REX_TIMEOUT_SECONDS
     selector = selectors.DefaultSelector()
     try:
         if process.stdout is None:
@@ -765,10 +767,10 @@ def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
         while not eof:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ReplyError("Rex foreground process query timed out")
+                raise ReplyTimeout("Rex foreground process query timed out")
             events = selector.select(remaining)
             if not events:
-                raise ReplyError("Rex foreground process query timed out")
+                raise ReplyTimeout("Rex foreground process query timed out")
             for key, _ in events:
                 chunk = os.read(key.fd, min(8192, MAX_REX_OUTPUT + 1 - len(output)))
                 if not chunk:
@@ -780,11 +782,11 @@ def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
                     raise ReplyError("Rex foreground process result is oversized")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ReplyError("Rex foreground process query timed out")
+            raise ReplyTimeout("Rex foreground process query timed out")
         try:
             returncode = process.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
-            raise ReplyError("Rex foreground process query timed out")
+            raise ReplyTimeout("Rex foreground process query timed out")
     except ReplyError:
         raise
     except (OSError, ValueError) as error:
@@ -804,6 +806,8 @@ def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
             process.stdout.close()
 
     if returncode != 0:
+        if time.monotonic() - started >= REX_CLI_TIMEOUT_SECONDS:
+            raise ReplyTimeout("Rex foreground process query timed out")  # Rex hit its own limit.
         raise ReplyError("Rex foreground process query failed (exit {})".format(returncode))
     try:
         result = json.loads(output.decode("utf-8"))
@@ -952,6 +956,8 @@ def cux_claude_child(wrapper_pid: int) -> Optional[ProcessInfo]:
     try:
         result = subprocess.run(["/bin/ps", "-axo", "pid=,ppid="], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=REX_TIMEOUT_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        raise ReplyTimeout("process list timed out")
     except (OSError, subprocess.SubprocessError):
         return None
     children = []

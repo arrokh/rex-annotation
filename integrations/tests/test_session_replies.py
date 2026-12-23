@@ -279,6 +279,47 @@ class SessionRepliesTests(unittest.TestCase):
         result = replies._parse_transcript("codex", str(path), CODEX_ID)
         self.assertEqual([item["id"] for item in result], ["latest-reply"])
 
+    def test_command_line_reports_helper_errors_without_a_traceback(self):
+        # native_scope raises these from its own import of session_replies.
+        for agent in ("agy", "opencode"):
+            with self.subTest(agent=agent):
+                result = subprocess.run([sys.executable, str(INTEGRATIONS / "session_replies.py"), "replies",
+                                         "--agent", agent, "--pid", str(os.getpid()), "--session", "s", "--block", "b"],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertTrue(result.stderr.startswith("rex-annotation: "), result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_old_codex_rollback_does_not_hide_recent_replies(self):
+        path = Path(self.temporary.name) / "old-rollback.jsonl"
+        def answer(name):
+            return {"timestamp":"2026-01-02T03:04:07.000Z", "type":"response_item",
+                    "payload":{"id":name, "type":"message", "role":"assistant",
+                               "phase":"final_answer", "content":[{"type":"output_text", "text":name}]}}
+        rows = [{"timestamp":"2026-01-02T03:04:05.000Z", "type":"session_meta", "payload":{"id":CODEX_ID}},
+                answer("undone"), {"type":"event_msg", "payload":{"type":"thread_rolled_back"}},
+                answer("older"), answer("latest")]
+        path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(replies.ReplyError, "rollback"):
+            replies._parse_transcript("codex", str(path), CODEX_ID)
+        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 2):
+            result = replies._parse_transcript("codex", str(path), CODEX_ID)
+        self.assertEqual([item["id"] for item in result], ["older", "latest"])
+
+    def test_reply_list_keeps_the_newest_replies_and_the_divider(self):
+        items = [{"id":str(n), "timestamp":"t", "text":"x" * 10} for n in range(5)]
+        last = {"id":"m", "timestamp":"t", "afterReplies":4}
+        self.assertEqual(replies.cap_replies(items, last), (items, last))
+        with mock.patch.object(replies, "REPLIES_COUNT", 3):
+            self.assertEqual(replies.cap_replies(items, last), (items[2:], {**last, "afterReplies":2}))
+            self.assertEqual(replies.cap_replies(items, {**last, "afterReplies":1})[1]["afterReplies"], 0)
+        with mock.patch.object(replies, "REPLIES_TOTAL_BYTES", 2 * len(json.dumps(items[0]))):
+            self.assertEqual(replies.cap_replies(items, None), (items[3:], None))
+        with mock.patch.object(replies, "REPLY_BYTES", 10):
+            self.assertEqual(replies.cap_replies([{**items[0], "text":"x" * 11}, items[1]], None)[0], [items[1]])
+            with self.assertRaisesRegex(replies.ReplyError, "latest reply exceeds"):
+                replies.cap_replies([{**items[0], "text":"x" * 11}], None)
+
     def test_codex_native_hooks_register_refresh_and_remove_exact_session(self):
         path = self.transcript_copy("codex_session.jsonl")
         payload = {

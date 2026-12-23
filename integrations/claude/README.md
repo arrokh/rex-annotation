@@ -47,7 +47,8 @@ Annotate, the adapter instead finds the session the pane shows:
 Nothing is written for these sessions; each read and Send checks them again.
 If two background sessions have the same name, Annotate refuses to guess:
 rename one with `/rename`. A background session with no messages yet shows an
-empty reply list.
+empty reply list. If Rex or Claude does not answer in time, Annotate says so
+instead of showing the pane's own, possibly old, session.
 
 ## CUX uses the same adapter
 

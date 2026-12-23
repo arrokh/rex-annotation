@@ -372,6 +372,7 @@ function M.start(target, extra)
     local result = vim.system({ "python3", store_script }, {
       stdin = vim.json.encode(value), text = true, timeout = 5000,
     }):wait()
+    assert(result.code ~= 124, "Bookmark storage timed out. Try again.")
     assert(result.code == 0, "Bookmark storage failed. " .. (result.stderr or ""))
     return vim.json.decode(result.stdout)
   end

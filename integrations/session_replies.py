@@ -16,6 +16,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
 MAX_TRANSCRIPT_ENTRIES = 5000
+# A long conversation is read through this wider window first. If that is refused, for
+# example over an old rewind, the recent window above decides on its own.
+LONG_TRANSCRIPT_BYTES = 32 * 1024 * 1024
+LONG_TRANSCRIPT_ENTRIES = 50000
+REPLIES_TOTAL_BYTES = 8 * 1024 * 1024  # Encoded; the Lua side accepts 12 MiB.
+REPLIES_COUNT = 5000
+REPLY_BYTES = 4 * 1024 * 1024
 BINDING_VERSION = 1
 CODEX_ROLLOUT = re.compile(
     r"^rollout-(\d{4})-(\d{2})-(\d{2})T\d{2}-\d{2}-\d{2}-"
@@ -28,6 +35,10 @@ ANSI_ESCAPE = re.compile(
 
 class ReplyError(Exception):
     """A stale, mismatched, unsafe, or unsupported session binding."""
+
+
+class ReplyTimeout(ReplyError):
+    """A check did not finish in time, so its answer is unknown."""
 
 
 def _require_token(value: Any, label: str, maximum: int = 512) -> str:
@@ -252,7 +263,8 @@ def _read_tail(stream: Any, file_size: int, budget: int) -> bytes:
     return data
 
 
-def _open_transcript(path_text: str, agent: str) -> Tuple[bytes, bool]:
+def _open_transcript(path_text: str, agent: str, max_bytes: Optional[int] = None) -> Tuple[bytes, bool]:
+    max_bytes = MAX_TRANSCRIPT_BYTES if max_bytes is None else max_bytes
     path = Path(path_text)
     if not path.is_absolute() or path.suffix != ".jsonl":
         raise ReplyError("registered transcript path must be an absolute .jsonl file")
@@ -268,19 +280,19 @@ def _open_transcript(path_text: str, agent: str) -> Tuple[bytes, bool]:
         fd = os.open(str(path), flags)
         with os.fdopen(fd, "rb") as stream:
             file_size = os.fstat(stream.fileno()).st_size
-            if file_size <= MAX_TRANSCRIPT_BYTES:
-                data = stream.read(MAX_TRANSCRIPT_BYTES + 1)
-                if len(data) > MAX_TRANSCRIPT_BYTES:
-                    raise ReplyError("transcript grew beyond the 4 MiB read limit")
+            if file_size <= max_bytes:
+                data = stream.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ReplyError("transcript grew beyond the read limit")
                 return data, False
 
             header = b""
             if agent == "codex":
                 stream.seek(0)
-                header = stream.readline(MAX_TRANSCRIPT_BYTES + 1)
-                if len(header) > MAX_TRANSCRIPT_BYTES or not header.endswith(b"\n"):
+                header = stream.readline(max_bytes + 1)
+                if len(header) > max_bytes or not header.endswith(b"\n"):
                     raise ReplyError("Codex session metadata exceeds the 4 MiB read limit")
-            tail = _read_tail(stream, file_size, MAX_TRANSCRIPT_BYTES - len(header))
+            tail = _read_tail(stream, file_size, max_bytes - len(header))
             return header + tail, True
     except ReplyError:
         raise
@@ -290,7 +302,9 @@ def _open_transcript(path_text: str, agent: str) -> Tuple[bytes, bool]:
         raise ReplyError("cannot read registered transcript: {}".format(error))
 
 
-def _jsonl_entries(data: bytes, preserve_first: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
+def _jsonl_entries(data: bytes, preserve_first: bool = False,
+                   max_entries: Optional[int] = None) -> Tuple[List[Dict[str, Any]], bool]:
+    max_entries = MAX_TRANSCRIPT_ENTRIES if max_entries is None else max_entries
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -298,13 +312,13 @@ def _jsonl_entries(data: bytes, preserve_first: bool = False) -> Tuple[List[Dict
     raw_lines = text.split("\n")
     if raw_lines and raw_lines[-1] == "":
         raw_lines.pop()
-    entry_limit = MAX_TRANSCRIPT_ENTRIES + (1 if preserve_first else 0)
+    entry_limit = max_entries + (1 if preserve_first else 0)
     truncated = len(raw_lines) > entry_limit
     if truncated:
         if preserve_first:
-            raw_lines = raw_lines[:1] + raw_lines[-MAX_TRANSCRIPT_ENTRIES:]
+            raw_lines = raw_lines[:1] + raw_lines[-max_entries:]
         else:
-            raw_lines = raw_lines[-MAX_TRANSCRIPT_ENTRIES:]
+            raw_lines = raw_lines[-max_entries:]
     entries = []
     for number, raw_line in enumerate(raw_lines, 1):
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
@@ -765,6 +779,25 @@ def cap_messages(messages: List[Dict[str, Any]], total_bytes: int = MESSAGES_TOT
     return list(reversed(kept)), False
 
 
+def cap_replies(replies: List[Dict[str, Any]], last: Optional[Dict[str, Any]]):
+    """Keep the newest replies that fit. Return them and `last` counted against them."""
+    kept, used = [], 0
+    for reply in reversed(replies):
+        size = len(json.dumps(reply, ensure_ascii=False).encode("utf-8"))
+        if len(reply["text"].encode("utf-8")) > REPLY_BYTES:
+            if not kept:
+                raise ReplyError("latest reply exceeds 4 MiB")
+            break
+        if kept and (used + size > REPLIES_TOTAL_BYTES or len(kept) >= REPLIES_COUNT):
+            break
+        used += size
+        kept.append(reply)
+    dropped = len(replies) - len(kept)
+    if last is not None and dropped:
+        last = {**last, "afterReplies": max(0, last["afterReplies"] - dropped)}
+    return list(reversed(kept)), last
+
+
 def _claude_text(content: Any) -> Optional[str]:
     if isinstance(content, str):
         return content
@@ -835,8 +868,9 @@ def _claude_queued_prompt(entry: Dict[str, Any]) -> Optional[str]:
 
 
 def _claude_replies(path: Path, conversation_id: str, data: bytes, truncated_prefix: bool = False,
-                    include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
-    entries, truncated_by_count = _jsonl_entries(data)
+                    include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
+                    max_entries: Optional[int] = None):
+    entries, truncated_by_count = _jsonl_entries(data, max_entries=max_entries)
     _claude_session_matches(entries, path, conversation_id)
     active_message_ids = _validate_claude_graph(entries, allow_truncated_prefix=truncated_prefix or truncated_by_count)
 
@@ -927,8 +961,9 @@ def _codex_session_matches(entries: List[Dict[str, Any]], conversation_id: str) 
 
 
 def _codex_replies(path: Path, conversation_id: str, data: bytes,
-                   include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
-    entries, _ = _jsonl_entries(data, preserve_first=True)
+                   include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
+                   max_entries: Optional[int] = None):
+    entries, _ = _jsonl_entries(data, preserve_first=True, max_entries=max_entries)
     _codex_session_matches(entries, conversation_id)
     if any(entry.get("type") == "event_msg" and isinstance(entry.get("payload"), dict)
            and entry["payload"].get("type") == "thread_rolled_back" for entry in entries):
@@ -1001,8 +1036,9 @@ def _codex_replies(path: Path, conversation_id: str, data: bytes,
 
 
 def _agy_replies(path: Path, conversation_id: str, data: bytes,
-                 include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
-    entries, _ = _jsonl_entries(data)
+                 include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
+                 max_entries: Optional[int] = None):
+    entries, _ = _jsonl_entries(data, max_entries=max_entries)
     replies_with_order = []
     used_ids = set()
     last_prompt = None
@@ -1292,19 +1328,43 @@ def _opencode_replies(path: Path, conversation_id: str,
 
 
 def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
-                      include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False):
+                      include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
+                      recent_first: bool = False):
+    """Read the newest part of a transcript, through the long or the recent window.
+
+    Either window may prove the conversation on its own: the long one can include an old
+    rewind the recent one leaves out, and the recent one can cut off a needed parent.
+    """
     if agent not in ("claude", "codex", "agy", "opencode"):
         raise ReplyError("unsupported agent: " + agent)
     path = Path(transcript_path)
     options = {"include_prompts": include_prompts, "messages": messages, "keyed": keyed}
     if agent == "opencode":
         return _opencode_replies(path, conversation_id, **options)
-    data, truncated_prefix = _open_transcript(transcript_path, agent)
-    if agent == "claude":
-        return _claude_replies(path, conversation_id, data, truncated_prefix, **options)
-    if agent == "agy":
-        return _agy_replies(path, conversation_id, data, **options)
-    return _codex_replies(path, conversation_id, data, **options)
+    recent = (MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_ENTRIES)
+    windows = [(LONG_TRANSCRIPT_BYTES, LONG_TRANSCRIPT_ENTRIES), recent]
+    if recent_first:
+        windows.reverse()
+    recent_error = None
+    for window in windows:
+        found = [] if messages is not None else None
+        options["messages"] = found
+        try:
+            data, truncated_prefix = _open_transcript(transcript_path, agent, window[0])
+            if agent == "claude":
+                result = _claude_replies(path, conversation_id, data, truncated_prefix, max_entries=window[1], **options)
+            elif agent == "agy":
+                result = _agy_replies(path, conversation_id, data, max_entries=window[1], **options)
+            else:
+                result = _codex_replies(path, conversation_id, data, max_entries=window[1], **options)
+        except ReplyError as error:
+            if window == recent:
+                recent_error = error
+            continue
+        if messages is not None:
+            messages.extend(found)
+        return result
+    raise recent_error
 
 
 def read_conversation(agent: str, transcript_path: str, conversation_id: str, include_prompts: bool = False):
@@ -1601,12 +1661,16 @@ def _claude_background_binding(pid: int, rex_session: str, rex_block: str) -> Op
     except (ReplyError, OSError):
         return None
     start_identity = _process_start_identity(pid)
-    if native_scope._clean_executable_name(info.path) == "cux":
-        # CUX owns the pane and its title; the Claude process it runs lists the sessions.
-        info = native_scope.cux_claude_child(pid)
-    if info is None or native_scope._agent_path(info.path) != "claude":
-        return None
-    shown = claude_background.shown_session(pid, info.path, rex_session, rex_block, info.pid)
+    try:
+        if native_scope._clean_executable_name(info.path) == "cux":
+            # CUX owns the pane and its title; the Claude process it runs lists the sessions.
+            info = native_scope.cux_claude_child(pid)
+        if info is None or native_scope._agent_path(info.path) != "claude":
+            return None
+        shown = claude_background.shown_session(pid, info.path, rex_session, rex_block, info.pid)
+    except ReplyTimeout:
+        # The pane's own session may be an old one, so do not fall back to it.
+        raise ReplyTimeout("could not check in time which Claude session this pane shows; close this view and try again")
     if shown is None:
         return None
     transcript, pending = claude_background.transcript_path(shown.get("sessionId"), shown.get("cwd"))
@@ -1696,7 +1760,7 @@ def _verified_binding(
         raise ReplyError("bound conversation id changed")
     # Reading and validating the exact source is part of validation: an old binding
     # cannot survive transcript replacement, truncation, or a different native session.
-    _parse_transcript(agent, record["transcript_path"], record["conversation_id"])
+    _parse_transcript(agent, record["transcript_path"], record["conversation_id"], recent_first=True)
     _ensure_binding_unchanged(path, pid, record)
     return record
 
@@ -1880,6 +1944,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             kept, truncated = cap_messages(messages)
             payload = {"sessionId": record["conversation_id"], "messages": kept, "truncated": truncated}
         else:
+            replies, last = cap_replies(replies, last)
             payload = {"sessionId": record["conversation_id"], "replies": replies}
             if last is not None:
                 payload["lastMessage"] = last
@@ -1896,4 +1961,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    # The helpers import this file by name. Share this copy, so main() catches their errors.
+    sys.modules["session_replies"] = sys.modules["__main__"]
     sys.exit(main())

@@ -10,7 +10,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "integrations"))
 import native_scope
-from session_replies import ReplyError
+from session_replies import ReplyError, ReplyTimeout
 
 
 class NativeScopeTests(unittest.TestCase):
@@ -138,6 +138,17 @@ class NativeScopeTests(unittest.TestCase):
         self.assertIsNone(child(), "two Claude children are ambiguous")
         paths[50] = paths[51] = "/opt/helper"
         self.assertIsNone(child())
+        with mock.patch.object(native_scope.subprocess, "run", side_effect=subprocess.TimeoutExpired("ps", 1)), \
+             self.assertRaises(ReplyTimeout):
+            native_scope.cux_claude_child(42)
+
+    def test_query_tells_a_rex_timeout_from_a_failure(self):
+        self.write_rex("import sys;sys.exit(1)")
+        with self.assertRaises(ReplyError) as failed:
+            native_scope._run_rex_query(["whoami"])
+        self.assertNotIsInstance(failed.exception, ReplyTimeout)
+        with mock.patch.object(native_scope, "REX_CLI_TIMEOUT_SECONDS", 0), self.assertRaises(ReplyTimeout):
+            native_scope._run_rex_query(["whoami"])
 
     def test_query_rejects_malformed_oversized_and_stalled_output(self):
         for body, message in (("print('not-json')", "malformed"),
