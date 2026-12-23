@@ -38,7 +38,7 @@ def main():
         try:
             _, existing = session_replies._current_binding(pid, "codex", rex_session, rex_block)
             if existing.get("conversation_id") == thread_id:
-                session_replies._parse_transcript("codex", existing["transcript_path"], thread_id, recent_first=True)
+                session_replies._parse_transcript("codex", existing["transcript_path"], thread_id, scope="check")
                 transcript = existing["transcript_path"]
         except session_replies.ReplyError:
             pass

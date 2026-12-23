@@ -77,21 +77,52 @@ class ClaudeParallelToolsTests(unittest.TestCase):
             self.parse(tail)
         byte_limit = sum(len((json.dumps(row) + "\n").encode()) for row in tail)
         with mock.patch.multiple(replies, MAX_TRANSCRIPT_BYTES=byte_limit, LONG_TRANSCRIPT_BYTES=byte_limit,
-                                 FULL_TRANSCRIPT_BYTES=byte_limit):
+                                 WIDEST_TRANSCRIPT_BYTES=byte_limit):
             self.assertEqual([r["text"] for r in self.parse(rows)], ["After tools. | é猫"])
-        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=len(tail), LONG_TRANSCRIPT_ENTRIES=len(tail),
-                                 FULL_TRANSCRIPT_ENTRIES=0):
+        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=len(tail), REPLIES_COUNT=1):
             self.assertEqual([r["id"] for r in self.parse(rows)], ["answer"])
 
-    def test_full_history_is_read_unless_it_is_too_long(self):
+    def test_reading_stops_once_enough_replies_are_found(self):
         rows = parallel_rows()
-        rows[0]["toolUseResult"] = "x" * 4096
-        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=1, LONG_TRANSCRIPT_ENTRIES=3):
+        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 3), \
+             mock.patch.object(replies, "_read_entries", wraps=replies._read_entries) as read:
+            with mock.patch.object(replies, "REPLIES_COUNT", 1):
+                self.assertEqual([r["id"] for r in self.parse(rows)], ["answer"])
+                self.assertEqual(read.call_count, 1)
+            read.reset_mock()
+            # The second window reaches the start, so the third is not read.
             self.assertEqual([r["id"] for r in self.parse(rows)], ["intro", "answer"])
-            # Too many records, too slow, or one huge old record: the long window decides.
-            for limit in ({"FULL_TRANSCRIPT_ENTRIES": 5}, {"FULL_READ_SECONDS": -1}, {"RECORD_BYTES": 2048, "LONG_TRANSCRIPT_BYTES": 2048}):
-                with self.subTest(limit=limit), mock.patch.multiple(replies, **limit):
-                    self.assertEqual([r["id"] for r in self.parse(rows)], ["answer"])
+            self.assertEqual(read.call_count, 2)
+            read.reset_mock()
+            with mock.patch.object(replies, "LONG_TRANSCRIPT_ENTRIES", 3):
+                self.assertEqual([r["id"] for r in self.parse(rows)], ["intro", "answer"])
+                self.assertEqual(read.call_count, 3)
+
+    def test_bookmarks_list_every_message_and_the_reply_list_only_the_latest(self):
+        # Product rule: docs/development.md, "History limits".
+        rows, parent = [], None
+        for n in range(40):
+            rows += [entry("user", "ask-%d" % n, parent, "Question %d" % n),
+                     entry("assistant", "reply-%d" % n, "ask-%d" % n, [{"type": "text", "text": "Answer"}], "r%d" % n)]
+            parent = "reply-%d" % n
+        self.parse(rows)
+        listed, _, last = replies.read_conversation("claude", str(self.path), SESSION)
+        listed, last = replies.cap_replies(listed, last)
+        self.assertEqual([r["id"] for r in listed], ["reply-%d" % n for n in range(15, 40)])
+        self.assertEqual(last["afterReplies"], 24)
+        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=50, LONG_TRANSCRIPT_ENTRIES=50):
+            self.assertEqual(len(replies.read_conversation("claude", str(self.path), SESSION)[0]), 25)
+            _, messages, _, older = replies._read_conversation("claude", str(self.path), SESSION, "all")
+            self.assertEqual((len(messages), older), (40, False))
+            # A full history that is refused gives the newest part, and says so.
+            rows.insert(2, entry("assistant", "fork", "ask-0", [{"type": "text", "text": "Old"}], "fork"))
+            self.parse(rows)
+            _, messages, _, older = replies._read_conversation("claude", str(self.path), SESSION, "all")
+            self.assertEqual((len(messages), older), (25, True))
+        bridge = (ROOT / "integrations/pi/bridge.js").read_text(encoding="utf-8")
+        for name, value in (("REPLIES_COUNT", 25), ("MESSAGES_COUNT", 20000)):
+            self.assertEqual(getattr(replies, name), value)
+            self.assertIn("export const {} = {};".format(name, value), bridge)
 
     def test_records_keep_only_the_fields_that_are_used(self):
         rows = [entry("user", "ask", None, [{"type": "text", "text": "Question"},
@@ -124,14 +155,14 @@ class ClaudeParallelToolsTests(unittest.TestCase):
             result = replies._parse_transcript("claude", str(self.path), SESSION)
         self.assertEqual([r["id"] for r in result], ["intro", "answer"])
 
-    def test_long_window_reads_past_the_recent_one(self):
+    def test_wider_window_is_read_when_the_recent_one_has_too_few_replies(self):
         rows = parallel_rows()
         for limit in ({"MAX_TRANSCRIPT_ENTRIES": 3},
                       {"MAX_TRANSCRIPT_BYTES": sum(len(json.dumps(row)) + 1 for row in rows[7:])}):
             with self.subTest(limit=limit), mock.patch.multiple(replies, **limit):
                 self.assertEqual([r["id"] for r in self.parse(rows)], ["intro", "answer"])
-                # Send checks the recent window first.
-                recent = replies._parse_transcript("claude", str(self.path), SESSION, recent_first=True)
+                # Send needs only the recent window.
+                recent = replies._parse_transcript("claude", str(self.path), SESSION, scope="check")
                 self.assertEqual([r["id"] for r in recent], ["answer"])
 
     def test_recent_window_decides_when_older_history_is_refused(self):

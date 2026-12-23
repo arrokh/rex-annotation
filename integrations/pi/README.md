@@ -69,9 +69,8 @@ The reply list exports text blocks only. It excludes hidden thinking, tool
 calls/results, system instructions, extension state, and images. Your own typed
 messages are read only for `lastMessage` (ID, time, position) and, when you
 press `2` in bookmarks, for the `messages` list.
-Real code/table pipes and multiline text are preserved. A long
-conversation returns its newest replies, up to 20,000 and 8 MiB encoded; one
-reply can be up to 4 MiB. Requests and responses are
+Real code/table pipes and multiline text are preserved. The list holds
+the latest 25 replies, up to 8 MiB encoded; one reply can be up to 4 MiB. Requests and responses are
 bounded in size/time; Neovim waits at most three seconds for the socket.
 
 The bridge closes on normal Pi shutdown/reload. Force-kill can leave a stale

@@ -97,6 +97,22 @@ metadata paths, format limits, and safety contract. Root `.claude-plugin/` and
 `hooks/` form the optional Claude plugin; the Claude adapter subdirectory alone
 is not a plugin package.
 
+## History limits
+
+These are product rules, not technical limits. Keep them when you change a reader:
+
+- **The reply list shows only the latest 25 replies.** You annotate recent work,
+  so the list must open fast. Do not extend it to the full history. If too few
+  replies appear, read further back until there are 25; do not raise the size
+  limits instead.
+- **Bookmarks show everything:** every saved bookmark, and in tab `2` every message
+  you typed in the conversation. That read may take a few seconds, and it runs
+  only when you press `2`. If older messages cannot be listed, the panel says so.
+
+The limits are `REPLIES_COUNT` and `MESSAGES_COUNT` in
+`integrations/session_replies.py` and `integrations/pi/bridge.js`. Keep both
+files the same; a test checks this.
+
 ## Uninstall
 
 See [uninstall steps](setup.md#uninstall). Remove only owned registration and

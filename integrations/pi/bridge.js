@@ -48,7 +48,7 @@ export function renderReplies(entries) {
   return replies;
 }
 export const REPLIES_TOTAL_BYTES = 8 * 1024 * 1024; // Encoded; the Lua side accepts 12 MiB.
-export const REPLIES_COUNT = 20000;
+export const REPLIES_COUNT = 25; // Latest replies only; see docs/development.md, "History limits".
 /** Keep the newest replies that fit, and count `last` against them. */
 export function capReplies(replies, last, { totalBytes = REPLIES_TOTAL_BYTES, replyBytes = LIMIT, count = REPLIES_COUNT } = {}) {
   let start = replies.length; let used = 0;
@@ -68,7 +68,7 @@ export function capReplies(replies, last, { totalBytes = REPLIES_TOTAL_BYTES, re
 }
 export const MESSAGE_BYTES = 256 * 1024;
 export const MESSAGES_TOTAL_BYTES = 4 * 1024 * 1024;
-export const MESSAGES_COUNT = 2000;
+export const MESSAGES_COUNT = 20000;
 
 function isReply(entry) {
   return entry.type === 'message' && entry.message?.role === 'assistant'
