@@ -103,6 +103,47 @@ class ClaudeParallelToolsTests(unittest.TestCase):
         rows[4]["parentUuid"] = "tool-progress"
         self.assertEqual([r["id"] for r in self.parse(rows)], ["intro", "answer"])
 
+    def skill_rows(self):
+        # Claude Code adds a loaded skill's instructions as a user record between two
+        # blocks of the same API response.
+        rows = parallel_rows()
+        rows.insert(6, entry("user", "skill", "result-b", [{"type": "text", "text": "PRIVATE SKILL"}],
+                             isMeta=True, sourceToolUseID="tool-b"))
+        rows[7]["parentUuid"] = "skill"
+        return rows
+
+    def test_skill_instructions_inside_a_response_do_not_split_it(self):
+        rows = self.skill_rows()
+        for end in range(2, len(rows) + 1):
+            with self.subTest(end=end):
+                self.assertEqual(self.parse(rows[:end])[0]["text"], "Before tools.")
+        result = self.parse(rows)
+        self.assertEqual([r["id"] for r in result], ["intro", "answer"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_skill_instructions_cannot_hide_a_genuine_conversation_fork(self):
+        rows = self.skill_rows()
+        rows.append(entry("assistant", "other-answer", "skill", [{"type": "text", "text": "STALE"}], "other-response"))
+        with self.assertRaisesRegex(replies.ReplyError, "ambiguous active branch"):
+            self.parse(rows)
+
+    def test_only_tool_injected_meta_text_is_transparent(self):
+        for change in ({"isMeta": False}, {"sourceToolUseID": None}):
+            with self.subTest(change=change):
+                rows = self.skill_rows()
+                rows[6].update(change)
+                with self.assertRaisesRegex(replies.ReplyError, "ambiguous active branch"):
+                    self.parse(rows)
+
+    def test_message_queued_after_skill_instructions_is_kept(self):
+        rows = self.skill_rows()
+        rows.insert(7, entry("attachment", "queued", "skill", attachment={
+            "type": "queued_command", "commandMode": "prompt", "prompt": "Queued message"}))
+        rows[8]["parentUuid"] = "queued"
+        self.parse(rows)
+        _, messages, _ = replies.read_conversation("claude", str(self.path), SESSION)
+        self.assertEqual([m["text"] for m in messages], ["PRIVATE USER", "Queued message"])
+
     def test_unrelated_opaque_metadata_leaves_are_not_conversation_forks(self):
         for kind in ("progress", "attachment", "system"):
             with self.subTest(kind=kind):

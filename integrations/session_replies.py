@@ -373,6 +373,23 @@ def _claude_main_entry(entry: Dict[str, Any]) -> bool:
     return not entry.get("isSidechain") and not entry.get("teamName")
 
 
+def _claude_tool_context(entry: Dict[str, Any]) -> bool:
+    """Text Claude Code adds for a tool call, such as a loaded skill's instructions.
+
+    It can sit between two blocks of one API response, so it is a chain link, not a turn.
+    """
+    if entry.get("type") != "user" or entry.get("isMeta") is not True:
+        return False
+    source, message = entry.get("sourceToolUseID"), entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return (isinstance(source, str) and bool(source) and isinstance(content, (str, list))
+            and not any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content))
+
+
+def _claude_conversation_entry(entry: Dict[str, Any]) -> bool:
+    return entry.get("type") in ("assistant", "user", "summary") and not _claude_tool_context(entry)
+
+
 def _validate_claude_graph(entries: List[Dict[str, Any]], allow_truncated_prefix: bool = False) -> Set[str]:
     """Prove one active conversation, allowing typed parallel-tool fan-out.
 
@@ -448,7 +465,7 @@ def _validate_claude_graph(entries: List[Dict[str, Any]], allow_truncated_prefix
     # Opaque records can carry chain links or be unrelated progress/status
     # leaves. Follow their explicit parents to the nearest conversation record;
     # their presence alone must neither create nor hide a conversational fork.
-    conversation = {uid: entry for uid, entry in nodes.items() if entry.get("type") in ("assistant", "user", "summary")}
+    conversation = {uid: entry for uid, entry in nodes.items() if _claude_conversation_entry(entry)}
     resolved = {}
 
     def conversation_parent(uid):
@@ -797,7 +814,7 @@ def _claude_reaches_active(entry: Dict[str, Any], by_uuid: Dict[str, Dict[str, A
             return True
         seen.add(parent)
         node = by_uuid.get(parent)
-        if node is None or node.get("type") in ("assistant", "user", "summary"):
+        if node is None or _claude_conversation_entry(node):
             return False
         parent = node.get("parentUuid")
     return False
@@ -1581,10 +1598,13 @@ def _claude_background_binding(pid: int, rex_session: str, rex_block: str) -> Op
         info = native_scope._process_info(pid)
     except (ReplyError, OSError):
         return None
-    if native_scope._agent_path(info.path) != "claude":
-        return None
     start_identity = _process_start_identity(pid)
-    shown = claude_background.shown_session(pid, info.path, rex_session, rex_block)
+    if native_scope._clean_executable_name(info.path) == "cux":
+        # CUX owns the pane and its title; the Claude process it runs lists the sessions.
+        info = native_scope.cux_claude_child(pid)
+    if info is None or native_scope._agent_path(info.path) != "claude":
+        return None
+    shown = claude_background.shown_session(pid, info.path, rex_session, rex_block, info.pid)
     if shown is None:
         return None
     transcript, pending = claude_background.transcript_path(shown.get("sessionId"), shown.get("cwd"))

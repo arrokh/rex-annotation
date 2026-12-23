@@ -118,6 +118,27 @@ class NativeScopeTests(unittest.TestCase):
         with mock.patch.object(native_scope, '_process_info', side_effect=self.graph(graph, paths)):
             self.assertIsNone(native_scope.resolve_scope('claude', self.env, 100))
 
+    def test_cux_claude_child_is_its_only_direct_claude_process(self):
+        parents = {42: 1, 50: 42, 51: 42, 60: 50, 70: 1}
+        paths = {42: "/opt/cux", 50: "/opt/claude", 51: "/opt/helper", 60: "/opt/claude", 70: "/opt/claude"}
+
+        def child():
+            listed = "".join("%5d %5d\n" % pair for pair in parents.items()).encode() + b"   99    42\n"
+            info = self.graph(parents, paths)
+            def lookup(pid):
+                if pid == 99:
+                    raise ReplyError("process is no longer running")
+                return info(pid)
+            with mock.patch.object(native_scope.subprocess, "run", return_value=mock.Mock(stdout=listed)), \
+                 mock.patch.object(native_scope, "_process_info", side_effect=lookup):
+                return native_scope.cux_claude_child(42)
+
+        self.assertEqual(child().pid, 50)
+        paths[51] = "/opt/claude"
+        self.assertIsNone(child(), "two Claude children are ambiguous")
+        paths[50] = paths[51] = "/opt/helper"
+        self.assertIsNone(child())
+
     def test_query_rejects_malformed_oversized_and_stalled_output(self):
         for body, message in (("print('not-json')", "malformed"),
                               ("print('x' * 65537)", "oversized"),

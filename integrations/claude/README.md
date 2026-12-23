@@ -32,13 +32,13 @@ restarted or reloaded by installation.
 ## Background sessions
 
 A Claude Code background session runs in Claude's daemon, outside the pane.
-A pane shows one through `claude attach <id>`, or after you move a session into
-agent view with **←**. Hooks for that session run in the daemon, so they never
-bind the pane. For each Annotate, the adapter instead finds the session the pane
-shows:
+A pane shows one through `claude attach <id>`, `claude agents`, or after you
+move a session into agent view with **←**. CUX panes work the same way. Hooks
+for that session run in the daemon, so they never bind the pane. For each
+Annotate, the adapter instead finds the session the pane shows:
 
 1. Rex reports the pane title. The title must have been set by the pane's own
-   Claude process.
+   Claude process, or by CUX when CUX runs it.
 2. `claude agents --json` lists the running sessions. When the title is the name
    of the pane's own session, its hook binding is used as before.
 3. Otherwise, the one background session with that name is used, with its

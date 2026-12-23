@@ -947,6 +947,27 @@ def _cux_native_child(wrapper_pid: int, wrapper_start: str, caller: int):
     return None
 
 
+def cux_claude_child(wrapper_pid: int) -> Optional[ProcessInfo]:
+    """Return the one Claude process CUX runs, or None. `cux agents` has no hook to name it."""
+    try:
+        result = subprocess.run(["/bin/ps", "-axo", "pid=,ppid="], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=REX_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    children = []
+    for line in result.stdout.decode("ascii", "replace").splitlines():
+        fields = line.split()
+        if len(fields) != 2 or fields[1] != str(wrapper_pid) or not fields[0].isdigit():
+            continue
+        try:
+            info = _process_info(int(fields[0]))
+        except (ReplyError, OSError):
+            continue  # It exited after ps listed it.
+        if info.parent_pid == wrapper_pid and _agent_path(info.path) == "claude":
+            children.append(info)
+    return children[0] if len(children) == 1 else None
+
+
 def _clean_executable_name(path: str) -> str:
     if not isinstance(path, str) or not path:
         return ""
