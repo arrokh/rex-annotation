@@ -176,7 +176,7 @@ path, not a versioned Cellar directory. Custom consumer-managed loaders are not
 overwritten; review a reported path mismatch when moving between installs.
 
 To set options, use a loader that skips the default setup, then call `setup` once
-in `init.lua`. Setup and `status` accept this form, also as a symlink to your dotfiles:
+in `init.lua`. Setup and `status` accept this form, as a file or as a symlink to your dotfiles:
 
 ```lua
 -- ~/.config/rex/rex-annotation.lua (use your own install path)

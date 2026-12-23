@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.30
+
+- `rex-annotation install` keeps your own Rex loader when it is a regular file that already loads this install. 0.2.29 accepted it only as a symlink, and otherwise stopped before setting up any agent.
+
 ## 0.2.29
 
 - `rex-annotation status` and `install` accept a loader that uses `loadfile(...)("module")` with `require("rex-annotation").setup({...})` in `init.lua`. Before, `status` reported a missing loader, and `install` refused a linked one. Both now also notice when nothing calls `setup` for such a loader.
