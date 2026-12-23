@@ -185,6 +185,31 @@ class SetupStatusTests(unittest.TestCase):
         loader.write_text('-- rex-annotation\nlocal root=os.getenv("REX_ANNOTATION_HOME") or (os.getenv("HOME") .. "/work/personal/rex-annotation")\nreturn dofile(root .. "/rex/annotate.lua")\n')
         self.assertFalse(STATUS._loader_matches_root(loader))
 
+    def test_module_loader_with_setup_in_init_is_accepted(self):
+        config = self.home/".config/rex"
+        path = str(ROOT/"rex/annotate.lua")
+        (config/"rex-annotation.lua").write_text('-- skips the default setup\nreturn assert(loadfile([[' + path + ']]))("module")\n')
+        (config/"init.lua").write_text('require("rex-annotation").setup({ debug = true }) -- options\n')
+        report, failed = self.report()
+        self.assertFalse(failed)
+        for name in ("rex_loader", "rex_init_reference"):
+            self.assertEqual(next(c for c in report["checks"] if c["name"] == name)["status"], "ok")
+
+        (config/"init.lua").write_text('-- setup is missing\nrequire("rex-annotation")\n')
+        report, failed = self.report()
+        self.assertTrue(failed)
+        check = next(c for c in report["checks"] if c["name"] == "rex_loader")
+        self.assertIn(".setup()", check["fix"])
+
+        (config/"init.lua").write_bytes(b"\xff\n")
+        self.assertTrue(self.report()[1])  # Unreadable text is a failed check, not a traceback.
+
+        for text in ('return assert(loadfile([[/elsewhere/rex/annotate.lua]]))("module")\n',
+                     '-- return dofile([[' + path + ']])\nreturn {}\n'):
+            with self.subTest(text=text):
+                (config/"rex-annotation.lua").write_text(text)
+                self.assertFalse(STATUS._loader_matches_root(config/"rex-annotation.lua"))
+
     def test_one_codex_hook_is_not_a_complete_install(self):
         skill=self.home/'.agents/skills/rex-annotation'
         skill.parent.mkdir(parents=True)

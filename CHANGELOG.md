@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.29
+
+- `rex-annotation status` and `install` accept a loader that uses `loadfile(...)("module")` with `require("rex-annotation").setup({...})` in `init.lua`. Before, `status` reported a missing loader, and `install` refused a linked one. Both now also notice when nothing calls `setup` for such a loader.
+
 ## 0.2.28
 
 - Press `Ctrl+Enter` on a bookmark, in the list or its detail view, to send it to the agent in the pane you opened the panel from.

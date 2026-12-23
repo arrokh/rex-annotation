@@ -18,6 +18,7 @@ ROOT = (_CONFIGURED_ROOT if _CONFIGURED_ROOT and _CONFIGURED_ROOT.is_dir()
 CANONICAL_REQUIRE = 'require("rex-annotation")'
 OLD_REQUIRE = re.compile(r"^\s*require\s*\(\s*(['\"])rex_annotation\1\s*\)\s*(?:--.*)?$")
 ANNOTATE_REQUIRE = re.compile(r"^\s*require\s*\(\s*(['\"])annotate\1\s*\)\s*(?:--.*)?$")
+CONFIGURED_REQUIRE_RE = re.compile(r"^\s*require\s*\(\s*(['\"])rex-annotation\1\s*\)\s*\.\s*setup\b")
 CANONICAL_REQUIRE_RE = re.compile(r"^\s*require\s*\(\s*(['\"])rex-annotation\1\s*\)\s*(?:--.*)?$")
 
 
@@ -26,6 +27,18 @@ def lua_string(value):
     while "]" + delimiter + "]" in value:
         delimiter += "="
     return "[" + delimiter + "[" + value + "]" + delimiter + "]"
+
+
+def lua_code(text):
+    """The text without whole-line comments."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+
+
+def loader_needs_setup(loader_text, init_text):
+    """A loader that passes "module" registers nothing until something calls setup."""
+    code = lua_code(loader_text)
+    return bool(re.search(r"\)\s*\(\s*(['\"])module\1\s*\)", code)
+                and not re.search(r"\bsetup\b", code + "\n" + lua_code(init_text)))
 
 
 def _owned_loader(path):
@@ -48,7 +61,8 @@ def _consumer_points_here(consumer, home):
         return False
     if "rex-annotation" not in text or "rex/annotate.lua" not in text:
         return False
-    if str(ROOT / "rex/annotate.lua") in text and "dofile" in text:
+    code = lua_code(text)
+    if str(ROOT / "rex/annotate.lua") in code and re.search(r"\b(?:dofile|loadfile)\b", code):
         return True
     if ('os.getenv("REX_ANNOTATION_HOME")' not in text and "os.getenv('REX_ANNOTATION_HOME')" not in text) or '/work/personal/rex-annotation' not in text:
         return False
@@ -65,6 +79,7 @@ def plan_rex(home):
     consumer = config / "annotate.lua"
     content = ("-- Installed by rex-annotation; only the repository path lives here.\n"
                "return dofile(" + lua_string(str(ROOT / "rex/annotate.lua")) + ").setup()\n")
+    needs_setup = False
 
     if canonical.is_symlink():
         try:
@@ -74,6 +89,7 @@ def plan_rex(home):
         linked_loader = _consumer_points_here(canonical, home)
         if not linked_loader:
             raise ValueError(f"Refusing to overwrite unrelated symlink {canonical}; no files changed")
+        needs_setup = loader_needs_setup(linked_content, text)
     elif canonical.exists() and not _owned_loader(canonical) and canonical.read_text() != content:
         raise ValueError(f"Refusing to overwrite {canonical}; move it yourself or load the project manually")
     if legacy.exists() and not _owned_loader(legacy):
@@ -85,23 +101,28 @@ def plan_rex(home):
         raise ValueError(f"Consumer-managed loader {consumer} does not point at this checkout. "
                          f"Set REX_ANNOTATION_HOME={ROOT} to migrate its init reference; no files changed")
 
+    reference = CANONICAL_REQUIRE + (".setup()" if needs_setup else "") + " -- rex-annotation"
     lines = text.splitlines()
     updated_lines = []
     inserted = False
     for line in lines:
         if OLD_REQUIRE.match(line) or (migrate_consumer and ANNOTATE_REQUIRE.match(line)):
             if not inserted:
-                updated_lines.append(CANONICAL_REQUIRE + " -- rex-annotation")
+                updated_lines.append(reference)
                 inserted = True
+            continue
+        if CONFIGURED_REQUIRE_RE.match(line):  # The user's own options; this already loads the module.
+            updated_lines.append(line)
+            inserted = True
             continue
         if CANONICAL_REQUIRE_RE.match(line):
             if not inserted:
-                updated_lines.append(line)
+                updated_lines.append(reference if needs_setup else line)
                 inserted = True
             continue
         updated_lines.append(line)
     if not inserted:
-        updated_lines.append(CANONICAL_REQUIRE + " -- rex-annotation")
+        updated_lines.append(reference)
     updated = "\n".join(updated_lines).rstrip() + "\n"
     plan = []
     if not canonical.exists() or (not canonical.is_symlink() and canonical.read_text() != content):

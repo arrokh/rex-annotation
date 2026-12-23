@@ -17,6 +17,7 @@ _CONFIGURED_ROOT = Path(os.environ.get("REX_ANNOTATION_ROOT", "")).expanduser() 
 ROOT = (_CONFIGURED_ROOT if _CONFIGURED_ROOT and _CONFIGURED_ROOT.is_dir()
         and (_CONFIGURED_ROOT / "rex/annotate.lua").is_file() else _DEFAULT_ROOT)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from install import loader_needs_setup, lua_code
 
 
 def _check(name, status, detail, fix=""):
@@ -46,7 +47,9 @@ def _loader_matches_root(path):
         text = path.read_text()
     except (OSError, UnicodeError):
         return False
-    if "rex/annotate.lua" not in text or "dofile" not in text:
+    text = lua_code(text)
+    # A custom loader can use loadfile(path)("module") and call setup({...}) from init.lua.
+    if "rex/annotate.lua" not in text or not re.search(r"\b(?:dofile|loadfile)\b", text):
         return False
     if str(ROOT / "rex/annotate.lua") in text:
         return True
@@ -353,12 +356,16 @@ def collect_status(requested=()):
     amber_loaded = _amber_loads_plugin(init)
     loader = config / "rex-annotation.lua"
     required.add("rex_loader")
-    loader_ok = _loader_matches_root(loader) or (amber_loaded and (ROOT / "lua/rex-annotation/init.lua").is_file())
+    linked_here = _loader_matches_root(loader)
+    needs_setup = linked_here and loader_needs_setup(loader.read_text(), init.read_text(errors="replace") if os.access(init, os.R_OK) else "")
+    loader_ok = (linked_here and not needs_setup) or (amber_loaded and (ROOT / "lua/rex-annotation/init.lua").is_file())
     checks.append(_check("rex_loader", "ok" if loader_ok else "fail",
                          "Amber loads lua/rex-annotation/init.lua from this checkout" if amber_loaded and loader_ok
                          else ("Canonical loader points to this checkout" if loader_ok
-                               else "Canonical Rex loader is missing or does not point to this checkout"),
-                         "Run rex-annotation install" if not loader_ok else ""))
+                               else ("The Rex loader skips the default setup, and init.lua does not call setup" if needs_setup
+                                     else "Canonical Rex loader is missing or does not point to this checkout")),
+                         "" if loader_ok else ('Add require("rex-annotation").setup() to Rex init.lua' if needs_setup
+                                               else "Run rex-annotation install")))
 
     required.add("rex_init_reference")
     init_ok = _has_require(init, "rex-annotation") or amber_loaded

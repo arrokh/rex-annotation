@@ -175,6 +175,17 @@ A source loader records its checkout. A Homebrew loader uses the stable `opt`
 path, not a versioned Cellar directory. Custom consumer-managed loaders are not
 overwritten; review a reported path mismatch when moving between installs.
 
+To set options, use a loader that skips the default setup, then call `setup` once
+in `init.lua`. Setup and `status` accept this form, also as a symlink to your dotfiles:
+
+```lua
+-- ~/.config/rex/rex-annotation.lua (use your own install path)
+return assert(loadfile("/opt/homebrew/opt/rex-annotation/libexec/rex/annotate.lua"))("module")
+
+-- ~/.config/rex/init.lua
+require("rex-annotation").setup({ debug = true })
+```
+
 The key sequence is **Ctrl+S, then o**. The palette actions are **Annotate** and
 **Bookmark**, both under **rex-annotation**.
 

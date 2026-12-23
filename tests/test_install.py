@@ -50,6 +50,33 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(init.read_text().count('require("rex-annotation")'), 1)
             self.assertIn(str(ROOT / "rex/annotate.lua"), (config / "rex-annotation.lua").read_text())
 
+    def test_linked_module_loader_and_setup_options_are_left_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / ".config/rex"
+            config.mkdir(parents=True)
+            managed = home / "dotfiles.lua"
+            loader = '-- rex-annotation\nreturn assert(loadfile([[' + str(ROOT / "rex/annotate.lua") + ']]))("module")\n'
+            managed.write_text(loader)
+            (config / "rex-annotation.lua").symlink_to(managed)
+            init = 'require("rex-annotation").setup({ debug = true }) -- options\n'
+            (config / "init.lua").write_text(init)
+            result = self.run_install(home, "--rex")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((config / "init.lua").read_text(), init)
+            self.assertTrue((config / "rex-annotation.lua").is_symlink())
+            self.assertEqual(managed.read_text(), loader)
+
+            # This loader registers nothing by itself, so setup must be called once.
+            for before in ("", 'require("rex-annotation")\n'):
+                with self.subTest(before=before):
+                    (config / "init.lua").write_text(before)
+                    for _ in range(2):
+                        result = self.run_install(home, "--rex")
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual((config / "init.lua").read_text(),
+                                         'require("rex-annotation").setup() -- rex-annotation\n')
+
     def test_unrelated_loader_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
