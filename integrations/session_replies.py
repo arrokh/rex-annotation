@@ -11,23 +11,23 @@ import re
 import stat
 import sys
 import tempfile
-import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
 MAX_TRANSCRIPT_ENTRIES = 5000
-# The reply list reads the full history first. If that is refused, for example over an old
-# rewind, the long window decides, and then the recent window above.
-FULL_TRANSCRIPT_BYTES = 1024 * 1024 * 1024
-FULL_TRANSCRIPT_ENTRIES = 1000000
-FULL_READ_SECONDS = 3  # On a busy machine a huge history gives way to the long window.
+# Product rule (docs/development.md, "History limits"): the reply list shows only the latest
+# REPLIES_COUNT replies and must open fast; bookmarks list every message the person typed.
+# Tool output can fill the recent window above, so the reply list reads a wider one only
+# when the narrower one holds too few replies. Count replies; do not raise sizes instead.
 LONG_TRANSCRIPT_BYTES = 32 * 1024 * 1024
 LONG_TRANSCRIPT_ENTRIES = 50000
+WIDEST_TRANSCRIPT_BYTES = 256 * 1024 * 1024
+ALL_TRANSCRIPT_BYTES = 2 * 1024 * 1024 * 1024
 RECORD_BYTES = 32 * 1024 * 1024
 REPLIES_TOTAL_BYTES = 8 * 1024 * 1024  # Encoded; the Lua side accepts 12 MiB.
-REPLIES_COUNT = 20000
+REPLIES_COUNT = 25
 REPLY_BYTES = 4 * 1024 * 1024
 BINDING_VERSION = 1
 CODEX_ROLLOUT = re.compile(
@@ -400,11 +400,8 @@ def _read_entries(path_text: str, agent: str, max_bytes: int,
                 # Pick the newest records before parsing, so a bad older one does not matter.
                 lines = collections.deque(lines, maxlen=max_entries)
             entries = [] if first is None else [slim(_parse_record(*first))]
-            deadline = time.monotonic() + FULL_READ_SECONDS
             previous, truncated = len(entries), False
             for number, line in lines:
-                if max_entries is None and (len(entries) >= FULL_TRANSCRIPT_ENTRIES or time.monotonic() > deadline):
-                    raise ReplyError("transcript is too long to read in full")
                 truncated = truncated or number != previous + 1
                 previous = number
                 if not _unused_record(agent, line):
@@ -787,7 +784,7 @@ INJECTED_USER_PREFIXES = {
 }
 MESSAGE_TEXT_BYTES = 256 * 1024
 MESSAGES_TOTAL_BYTES = 4 * 1024 * 1024
-MESSAGES_COUNT = 2000
+MESSAGES_COUNT = 20000
 
 
 def _typed_message_text(agent: str, raw: Any) -> Optional[str]:
@@ -1180,9 +1177,12 @@ def _ms_to_iso(value: Any) -> Optional[str]:
 def _opencode_replies(path: Path, conversation_id: str,
                       include_prompts: bool = False,
                       messages: Optional[list] = None,
-                      keyed: bool = False):
+                      keyed: bool = False,
+                      everything: bool = False):
     import sqlite3
     from urllib.parse import quote
+
+    limit = -1 if everything else MAX_TRANSCRIPT_ENTRIES  # SQLite reads a negative LIMIT as none.
 
     try:
         resolved = path.expanduser().resolve(strict=True)
@@ -1252,14 +1252,14 @@ def _opencode_replies(path: Path, conversation_id: str,
                         "SELECT id, type, seq, time_created, data FROM session_message "
                         "WHERE session_id = ? AND type IN ('user', 'assistant') AND seq < ? "
                         "ORDER BY seq DESC, time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, revert_seq, MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, revert_seq, limit),
                     ).fetchall()
                 else:
                     msg_rows = conn.execute(
                         "SELECT id, type, seq, time_created, data FROM session_message "
                         "WHERE session_id = ? AND type IN ('user', 'assistant') "
                         "ORDER BY seq DESC, time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, limit),
                     ).fetchall()
                 msg_rows.reverse()
 
@@ -1338,13 +1338,13 @@ def _opencode_replies(path: Path, conversation_id: str,
                         "SELECT id, time_created, data FROM message "
                         "WHERE session_id = ? AND (time_created < ? OR (time_created = ? AND id < ?)) "
                         "ORDER BY time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, revert_boundary[0], revert_boundary[0], revert_boundary[1], MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, revert_boundary[0], revert_boundary[0], revert_boundary[1], limit),
                     ).fetchall()
                 else:
                     msg_rows = conn.execute(
                         "SELECT id, time_created, data FROM message "
                         "WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, limit),
                     ).fetchall()
                 msg_rows.reverse()
 
@@ -1367,7 +1367,7 @@ def _opencode_replies(path: Path, conversation_id: str,
                                 parsed_part = json.loads(pdata)
                             except json.JSONDecodeError:
                                 continue
-                            if isinstance(parsed_part, dict):
+                            if isinstance(parsed_part, dict) and parsed_part.get("type") == "text":
                                 parts_by_msg.setdefault(mid, []).append(parsed_part)
 
                 replies_with_order = []
@@ -1407,57 +1407,70 @@ def _opencode_replies(path: Path, conversation_id: str,
         conn.close()
 
 
-def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
-                      include_prompts: bool = False, messages: Optional[list] = None, keyed: bool = False,
-                      recent_first: bool = False):
-    """Read a transcript through the widest window that proves one conversation.
+def _read_transcript(agent: str, transcript_path: str, conversation_id: str, scope: str,
+                     include_prompts: bool = False, collect: bool = False, keyed: bool = False):
+    """Return (replies, typed messages, whether older records were left out).
 
-    Any window may prove it on its own: a wide one can include an old rewind that a
-    narrow one leaves out, and a narrow one can cut off a needed parent. `recent_first`
-    starts with the narrowest: enough, and quick, when only the conversation is checked.
+    Scope "replies" reads the narrowest window that holds REPLIES_COUNT replies, "check"
+    the narrowest that proves the conversation, and "all" the widest. Any window may
+    prove it on its own: a narrow one can cut off a needed parent, and a wide one can
+    include an old rewind. So a refused window gives way to the next one.
     """
     if agent not in ("claude", "codex", "agy", "opencode"):
         raise ReplyError("unsupported agent: " + agent)
     path = Path(transcript_path)
-    options = {"include_prompts": include_prompts, "messages": messages, "keyed": keyed}
+    options = {"include_prompts": include_prompts, "keyed": keyed}
     if agent == "opencode":
-        return _opencode_replies(path, conversation_id, **options)
-    recent = (MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_ENTRIES)
-    windows = [(FULL_TRANSCRIPT_BYTES, None), (LONG_TRANSCRIPT_BYTES, LONG_TRANSCRIPT_ENTRIES), recent]
-    if recent_first:
-        windows.reverse()
-    recent_error = None
+        found = [] if collect else None
+        return _opencode_replies(path, conversation_id, messages=found, everything=scope == "all", **options), found, False
+    windows = [(MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_ENTRIES), (LONG_TRANSCRIPT_BYTES, LONG_TRANSCRIPT_ENTRIES),
+               (WIDEST_TRANSCRIPT_BYTES, None)]
+    if scope == "all":
+        windows = [(ALL_TRANSCRIPT_BYTES, None)] + windows[::-1]
+    enough = REPLIES_COUNT if scope == "replies" else 0
+    best = first_error = None
     for window in windows:
-        found = [] if messages is not None else None
-        options["messages"] = found
+        found = [] if collect else None
         try:
             entries, truncated = _read_entries(transcript_path, agent, *window)
             if agent == "claude":
-                result = _claude_replies(path, conversation_id, entries, truncated, **options)
+                result = _claude_replies(path, conversation_id, entries, truncated, messages=found, **options)
             elif agent == "agy":
-                result = _agy_replies(conversation_id, entries, **options)
+                result = _agy_replies(conversation_id, entries, messages=found, **options)
             else:
-                result = _codex_replies(conversation_id, entries, **options)
+                result = _codex_replies(conversation_id, entries, messages=found, **options)
         except ReplyError as error:
-            if window == recent:
-                recent_error = error
+            first_error = first_error or error
             continue
-        if messages is not None:
-            messages.extend(found)
-        return result
-    raise recent_error
+        # The first window that is refused may still hold older records than this one.
+        best = (result, found, truncated or (scope == "all" and first_error is not None))
+        if len(result) >= enough or not truncated:
+            break
+    if best is None:
+        raise first_error
+    return best
+
+
+def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
+                      include_prompts: bool = False, scope: str = "replies"):
+    return _read_transcript(agent, transcript_path, conversation_id, scope, include_prompts)[0]
 
 
 def read_conversation(agent: str, transcript_path: str, conversation_id: str, include_prompts: bool = False):
-    """Return (replies, typed messages, last message position), each oldest first.
+    """Return (replies, typed messages, last message position) for the reply list."""
+    return _read_conversation(agent, transcript_path, conversation_id, "replies", include_prompts)[:3]
+
+
+def _read_conversation(agent: str, transcript_path: str, conversation_id: str, scope: str,
+                       include_prompts: bool = False):
+    """Return (replies, typed messages, last message position, truncated), each oldest first.
 
     lastMessage.afterReplies counts replies that sort before the newest typed
     message, using the same key as the reply list, so the picker can draw a
     divider exactly at that boundary.
     """
-    collected = []
-    keyed = _parse_transcript(agent, transcript_path, conversation_id, include_prompts=include_prompts,
-                              messages=collected, keyed=True)
+    keyed, collected, truncated = _read_transcript(agent, transcript_path, conversation_id, scope,
+                                                   include_prompts, collect=True, keyed=True)
     if any(key is None for key, _, _ in collected):
         # A message with an unknown time sorts right after the entry before it in the transcript.
         known = sorted((order, key) for key, order, _ in keyed + collected if key is not None)
@@ -1470,7 +1483,7 @@ def read_conversation(agent: str, transcript_path: str, conversation_id: str, in
         key, order, newest = collected[-1]
         after = sum(1 for reply_key, reply_order, _ in keyed if (reply_key, reply_order) < (key, order))
         last = {"id": newest["id"], "timestamp": newest["timestamp"], "afterReplies": after}
-    return [reply for _, _, reply in keyed], [message for _, _, message in collected], last
+    return [reply for _, _, reply in keyed], [message for _, _, message in collected], last, truncated
 
 
 def register_binding(
@@ -1597,7 +1610,7 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
         else:
             if Path(existing_record["transcript_path"]).is_file():
                 _parse_transcript("codex", existing_record["transcript_path"], existing_record["conversation_id"],
-                                  recent_first=True)
+                                  scope="check")
                 return existing_path, existing_record
         daemon_transcripts = native_scope._open_codex_daemon_rollouts(foreground_cwd)
         if not daemon_transcripts:
@@ -1620,7 +1633,7 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
         conversation_id = str(uuid.UUID(match.group(4)))
     except ValueError:
         raise ReplyError("foreground Codex rollout has an invalid thread id")
-    _parse_transcript("codex", str(transcript), conversation_id, recent_first=True)
+    _parse_transcript("codex", str(transcript), conversation_id, scope="check")
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Codex session changed during transcript recovery")
@@ -1674,7 +1687,7 @@ def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Pa
     if not transcript_str:
         raise ReplyError("no Antigravity transcript is open by the foreground PID; start a turn and retry")
     transcript = Path(transcript_str).resolve(strict=True)
-    _parse_transcript("agy", str(transcript), conversation_id, recent_first=True)
+    _parse_transcript("agy", str(transcript), conversation_id, scope="check")
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Antigravity process changed during transcript recovery")
@@ -1842,7 +1855,7 @@ def _verified_binding(
         raise ReplyError("bound conversation id changed")
     # Reading and validating the exact source is part of validation: an old binding
     # cannot survive transcript replacement, truncation, or a different native session.
-    _parse_transcript(agent, record["transcript_path"], record["conversation_id"], recent_first=True)
+    _parse_transcript(agent, record["transcript_path"], record["conversation_id"], scope="check")
     _ensure_binding_unchanged(path, pid, record)
     return record
 
@@ -2013,18 +2026,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
         binding_path, record = _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block, allow_refresh=True)
         if record.get("pending") is True and not Path(record["transcript_path"]).exists():
-            replies, messages, last = [], [], None  # New native sessions may not persist their file until the first turn.
+            replies, messages, last, older = [], [], None, False  # New native sessions may not persist their file until the first turn.
         else:
-            replies, messages, last = read_conversation(
+            replies, messages, last, older = _read_conversation(
                 args.agent,
                 record["transcript_path"],
                 record["conversation_id"],
+                "all" if args.command == "messages" else "replies",
                 include_prompts=getattr(args, "include_prompts", False),
             )
         _ensure_binding_unchanged(binding_path, args.pid, record)
         if args.command == "messages":
             kept, truncated = cap_messages(messages)
-            payload = {"sessionId": record["conversation_id"], "messages": kept, "truncated": truncated}
+            payload = {"sessionId": record["conversation_id"], "messages": kept, "truncated": truncated or older}
         else:
             replies, last = cap_replies(replies, last)
             payload = {"sessionId": record["conversation_id"], "replies": replies}

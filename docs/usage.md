@@ -122,8 +122,9 @@ newest first; press `1` to return to bookmarks. Only `2` reads the agent's
 transcript, once per panel. Select a message and press **Enter**: confirm or
 change the title (its first line), edit the text, then save it as a normal
 bookmark. The list returns to your messages so you can save another. Very long
-messages are cut to 256 KiB and marked `[cut]`; past 4 MiB, older messages are
-not listed. A pane without a supported agent shows a notice instead.
+messages are cut to 256 KiB and marked `[cut]`. The list covers the full
+conversation, up to 20,000 messages and 4 MiB; if older ones are missing, the
+status line says so. A pane without a supported agent shows a notice instead.
 
 Create and edit use a title prompt followed by a text editor. **Enter** saves;
 **Shift+Enter** adds a newline. `q` cancels and asks before discarding edits.
@@ -231,11 +232,10 @@ See [required tools](setup.md#required-tools) for installation details.
   also read the messages you typed: the reply list gets only your last
   message's ID, time, and position. Full message text is read only when you
   press `2` in bookmarks, and stays in that panel unless you save it.
-- The reply list shows the newest **20,000 replies, up to 8 MiB**, of the full
-  conversation. For Claude Code, Codex, and Antigravity, a history that cannot be
-  read safely, or takes over 3 seconds to read, is cut to its latest 32 MiB, and then to
-  its latest 4 MiB. OpenCode reads its newest 5,000 records. Terminal snapshots
-  cap at 4 MiB.
+- The reply list shows the **latest 25 replies**, up to 8 MiB. For Claude Code,
+  Codex, and Antigravity it reads the latest 4 MiB of the conversation, and up to
+  256 MiB when that holds fewer than 25 replies. For OpenCode it
+  reads the newest 5,000 records. Terminal snapshots cap at 4 MiB.
 - Native registrations store private IDs, paths, and process identity, not copied
   replies or feedback. Pi uses a private UID/PID-local Unix socket.
 - The **Last opened** marker persists locally under

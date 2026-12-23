@@ -150,8 +150,10 @@ oldest first, with lines kept and terminal escapes removed:
 {"sessionId":"conversation-id","messages":[{"id":"message-id","timestamp":"2026-01-02T03:04:06Z","text":"Your message"}],"truncated":false}
 ```
 
-A message over 256 KiB is cut and marked `"truncated": true`. Past 4 MiB or
-2,000 messages, the newest are kept and the list is marked `"truncated": true`.
+A message over 256 KiB is cut and marked `"truncated": true`. `messages` reads the
+full transcript, up to its latest 2 GiB. Past 4 MiB or 20,000 messages, or when the
+full transcript is refused, the newest are kept and the list is marked
+`"truncated": true`.
 Agent-inserted user records are skipped: Claude task notifications, local
 slash commands and their output, bash mode, interrupt markers, compaction
 summaries and meta records; Codex AGENTS.md instructions and any Codex user
@@ -181,12 +183,12 @@ so a delayed old SessionEnd cannot remove a newer session's binding.
   records `0600`, atomic replacement. `REX_ANNOTATION_STATE_DIR` overrides the
   state base for tests. Records contain IDs, transcript paths and process-start
   identity, never transcript or annotation text.
-- Native readers load the **full transcript**, up to its latest 1 GiB, and keep
-  only the fields they need. If that is refused, for example over an old rewind,
-  or takes over 3 seconds to read, the latest 32 MiB and 50,000 JSONL records decide, and
-  then the latest 4 MiB and 5,000. Codex also reads the first session-metadata
-  record. `replies` returns the newest 20,000 replies, up to 8 MiB encoded.
-  Registration and `validate` try the smallest window first, so Send stays quick.
+- `replies` returns the **latest 25 replies**, up to 8 MiB encoded. Native readers
+  load the latest 4 MiB and 5,000 JSONL records. While that holds fewer than 25
+  replies, they widen to 32 MiB and 50,000 records, then to 256 MiB. A wider
+  window that is refused, for example over an old rewind, does not undo a narrower
+  one. Codex also reads the first session-metadata record. Registration and
+  `validate` stop at the first window that proves the conversation.
   Malformed, stale, oversized-record, mismatched and control-bearing input fails
   visibly. A truncated Claude prefix is accepted only when its remaining graph
   and active-leaf marker prove one unambiguous path.

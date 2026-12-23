@@ -145,23 +145,6 @@ function M.open(target, store, services)
   local state = { tab = "bookmarks", message_row = 3 }
   local source, message_list = nil, {}
 
-  -- Read once per panel; a failure is shown and retried on the next press of 2.
-  local function read_messages()
-    if source and not source.error then return end
-    if not services.messages then
-      source = { error = "No coding agent in this pane. Open bookmarks from an agent pane to list your messages." }
-      return
-    end
-    local ok, result = pcall(services.messages)
-    if not ok then
-      source = { error = "Could not read your messages: " .. tostring(result):gsub("\n.*", "") }
-    elseif type(result) ~= "table" or type(result.messages) ~= "table" then
-      source = { error = "Could not read your messages: the agent returned no list." }
-    else
-      source = result
-    end
-  end
-
   local function show(lines)
     vim.bo[buffer].modifiable = true
     vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
@@ -170,6 +153,25 @@ function M.open(target, store, services)
     vim.wo[win].wrap = false
     vim.wo[win].number = false
     vim.wo[win].cursorline = true
+  end
+
+  -- Read once per panel; a failure is shown and retried on the next press of 2.
+  local function read_messages()
+    if source and not source.error then return end
+    if not services.messages then
+      source = { error = "No coding agent in this pane. Open bookmarks from an agent pane to list your messages." }
+      return
+    end
+    show({ "Reading your messages…" }) -- A very long conversation can take a few seconds.
+    vim.cmd.redraw()
+    local ok, result = pcall(services.messages)
+    if not ok then
+      source = { error = "Could not read your messages: " .. tostring(result):gsub("\n.*", "") }
+    elseif type(result) ~= "table" or type(result.messages) ~= "table" then
+      source = { error = "Could not read your messages: the agent returned no list." }
+    else
+      source = result
+    end
   end
 
   local function render_messages()

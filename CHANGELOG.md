@@ -2,6 +2,12 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.26
+
+- The reply list shows only the latest 25 replies again, so it opens fast for a conversation of any length. It reads further back only when the recent part holds fewer than 25. This replaces the full reply history of 0.2.25 and its 3-second limit.
+- Bookmarks tab `2` lists every message you typed in the conversation, up to 20,000. It shows a notice while it reads, and says when older messages could not be listed.
+- Pi follows the same limits. Restart or reload a running Pi to use them.
+
 ## 0.2.25
 
 - List the full history of a long Claude Code, Codex, or Antigravity conversation, up to its newest 20,000 replies or 8 MiB of replies. Reading it needs much less memory than before. If the full history cannot be read safely, or takes over 3 seconds to read, Annotate uses the latest 32 MiB as before.
