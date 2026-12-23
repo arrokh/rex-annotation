@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -121,6 +122,64 @@ class ClaudeBackgroundTests(unittest.TestCase):
         code, output, errors = self.run_cli(SHOWN_NAME, sessions, "replies")
         self.assertEqual((code, output), (1, ""))
         self.assertIn("several Claude background sessions", errors)
+
+    def cux_pane(self, own_id=None):
+        """CUX is the pane's foreground process and Claude its child, which hooks bind to own_id."""
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(child.wait, 3)
+        self.addCleanup(child.terminate)
+        paths = {self.pid: "/Users/someone/.local/bin/cux", child.pid: CLAUDE}
+        patcher = mock.patch.object(native_scope, "_process_info", side_effect=lambda pid: native_scope.ProcessInfo(
+            pid, self.pid if pid != self.pid else 1, os.geteuid(), replies._process_start_identity(pid),
+            paths.get(pid, "/bin/other")))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        if own_id is not None:
+            own = self.transcript(own_id, "Own")
+            replies.register_binding("claude", self.pid, "owned-session", "owned-block", own_id, str(own),
+                                     native_child_pid=child.pid)
+        return child
+
+    def test_cux_agents_pane_without_a_hook_binding_reads_the_shown_session(self):
+        # `cux agents` runs no session of its own, so no hook ever binds the pane.
+        self.cux_pane()
+        self.transcript(SHOWN_ID, "Background")
+        code, output, errors = self.run_cli(SHOWN_NAME, [self.background(SHOWN_ID, SHOWN_NAME)], "replies")
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.replies_of(output), (SHOWN_ID, ["Background answer.", "Second answer."]))
+
+    def test_cux_pane_reads_the_background_session_it_shows(self):
+        # After /clear, Claude continued the pane's new, empty session in a background fork.
+        self.cux_pane("8490d50f-e71a-4345-9400-d0cb2e71540a")
+        self.transcript(SHOWN_ID, "Background")
+        sessions = [self.background(SHOWN_ID, SHOWN_NAME)]
+        code, output, errors = self.run_cli(SHOWN_NAME, sessions, "replies")
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.replies_of(output), (SHOWN_ID, ["Background answer.", "Second answer."]))
+        # CUX cannot list sessions; its Claude child's binary can.
+        self.assertEqual([call.args for call in self.listed.call_args_list], [(CLAUDE,), (CLAUDE,)])
+        code, _, errors = self.run_cli(SHOWN_NAME, sessions, "validate", "--conversation", SHOWN_ID)
+        self.assertEqual(code, 0, errors)
+
+    def test_cux_pane_showing_its_own_session_keeps_its_hook_binding(self):
+        own_id = "8490d50f-e71a-4345-9400-d0cb2e71540a"
+        child = self.cux_pane(own_id)
+        self.transcript(SHOWN_ID, "Background")
+        # Claude lists the child's PID, not CUX's. A background session may share the name.
+        sessions = [{**self.interactive(own_id, SHOWN_NAME), "pid": child.pid}, self.background(SHOWN_ID, SHOWN_NAME)]
+        code, output, errors = self.run_cli(SHOWN_NAME, sessions, "replies")
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.replies_of(output), (own_id, ["Own answer.", "Second answer."]))
+
+    def test_cux_pane_whose_claude_child_exited_is_refused(self):
+        child = self.cux_pane("8490d50f-e71a-4345-9400-d0cb2e71540a")
+        self.transcript(SHOWN_ID, "Background")
+        child.terminate()
+        child.wait(timeout=3)
+        code, _, errors = self.run_cli(SHOWN_NAME, [self.background(SHOWN_ID, SHOWN_NAME)], "replies")
+        self.assertEqual(code, 1)
+        self.assertIn("native child process changed or exited", errors)
+        self.listed.assert_not_called()
 
     def test_messages_tab_reads_the_shown_session(self):
         self.transcript(SHOWN_ID, "Background")

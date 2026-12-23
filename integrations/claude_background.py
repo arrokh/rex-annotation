@@ -55,20 +55,25 @@ def _running_sessions(executable: str) -> Optional[List[Dict[str, Any]]]:
     return [session for session in sessions if isinstance(session, dict)]
 
 
-def shown_session(pid: int, executable: str, rex_session: str, rex_block: str) -> Optional[Dict[str, Any]]:
-    """Return the background session this Claude pane shows instead of its own, else None."""
+def shown_session(pid: int, executable: str, rex_session: str, rex_block: str,
+                  claude_pid: int) -> Optional[Dict[str, Any]]:
+    """Return the background session this Claude pane shows instead of its own, else None.
+
+    `pid` is the pane's foreground process. `claude_pid` differs only under CUX, which runs
+    Claude as its child.
+    """
     pane = _pane_title(rex_session, rex_block)
     title = pane.get("title") if isinstance(pane, dict) else None
     owner = pane.get("owner") if isinstance(pane, dict) else None
     if not isinstance(title, str) or not title or not isinstance(owner, dict) or owner.get("pid") != pid:
-        return None  # Only the pane's own Claude process may name the session it shows.
+        return None  # Only the pane's own Claude or CUX process may name the session it shows.
     sessions = _running_sessions(executable)
     if sessions is None:
         return None
-    if any(session.get("pid") == pid and session.get("name") == title for session in sessions):
+    if any(session.get("pid") == claude_pid and session.get("name") == title for session in sessions):
         return None  # It shows its own session, which its hooks bind.
     shown = [session for session in sessions
-             if session.get("kind") == "background" and session.get("name") == title and session.get("pid") != pid]
+             if session.get("kind") == "background" and session.get("name") == title and session.get("pid") != claude_pid]
     if len(shown) > 1:
         raise ReplyError("several Claude background sessions are named {!r}; rename one with /rename".format(title))
     return shown[0] if shown else None
