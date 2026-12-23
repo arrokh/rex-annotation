@@ -121,6 +121,15 @@ class ClaudeParallelToolsTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in result], ["intro", "answer"])
         self.assertNotIn("PRIVATE", json.dumps(result))
 
+    def test_image_note_inside_a_response_does_not_split_it(self):
+        # After an image Read, Claude Code adds the image's size without naming the tool call.
+        rows = self.skill_rows()
+        del rows[6]["sourceToolUseID"]
+        rows[6].update(turnCompanion=True, message={"role": "user", "content": "[Image: PRIVATE size]"})
+        result = self.parse(rows)
+        self.assertEqual([r["id"] for r in result], ["intro", "answer"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_skill_instructions_cannot_hide_a_genuine_conversation_fork(self):
         rows = self.skill_rows()
         rows.append(entry("assistant", "other-answer", "skill", [{"type": "text", "text": "STALE"}], "other-response"))
@@ -128,7 +137,7 @@ class ClaudeParallelToolsTests(unittest.TestCase):
             self.parse(rows)
 
     def test_only_tool_injected_meta_text_is_transparent(self):
-        for change in ({"isMeta": False}, {"sourceToolUseID": None}):
+        for change in ({"isMeta": False}, {"isMeta": False, "turnCompanion": True}, {"sourceToolUseID": None}):
             with self.subTest(change=change):
                 rows = self.skill_rows()
                 rows[6].update(change)

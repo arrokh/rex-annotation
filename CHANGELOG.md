@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.23
+
+- Open Claude Code conversations where Claude read an image in the middle of a response. 0.2.22 fixed this only for skills.
+
 ## 0.2.22
 
 - Read the background session a CUX pane shows, including in `cux agents`, instead of reporting "No visible assistant replies" from the pane's old session.
