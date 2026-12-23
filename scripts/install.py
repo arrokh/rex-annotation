@@ -79,19 +79,13 @@ def plan_rex(home):
     consumer = config / "annotate.lua"
     content = ("-- Installed by rex-annotation; only the repository path lives here.\n"
                "return dofile(" + lua_string(str(ROOT / "rex/annotate.lua")) + ").setup()\n")
-    needs_setup = False
-
-    if canonical.is_symlink():
-        try:
-            linked_content = canonical.read_text()
-        except (OSError, UnicodeError):
-            linked_content = ""
-        linked_loader = _consumer_points_here(canonical, home)
-        if not linked_loader:
+    # Keep the user's own loader, linked or not, when it already loads this checkout.
+    custom = canonical.is_symlink() or (canonical.exists() and not _owned_loader(canonical))
+    if custom and not _consumer_points_here(canonical, home):
+        if canonical.is_symlink():
             raise ValueError(f"Refusing to overwrite unrelated symlink {canonical}; no files changed")
-        needs_setup = loader_needs_setup(linked_content, text)
-    elif canonical.exists() and not _owned_loader(canonical) and canonical.read_text() != content:
         raise ValueError(f"Refusing to overwrite {canonical}; move it yourself or load the project manually")
+    needs_setup = custom and loader_needs_setup(canonical.read_text(), text)
     if legacy.exists() and not _owned_loader(legacy):
         if any(OLD_REQUIRE.match(line) for line in text.splitlines()):
             raise ValueError(f"Refusing to migrate unknown legacy loader {legacy}; no files changed")
@@ -125,7 +119,7 @@ def plan_rex(home):
         updated_lines.append(reference)
     updated = "\n".join(updated_lines).rstrip() + "\n"
     plan = []
-    if not canonical.exists() or (not canonical.is_symlink() and canonical.read_text() != content):
+    if not canonical.exists() or (not custom and canonical.read_text() != content):
         plan.append(("file", canonical, content))
     if not init.exists() or init.read_text() != updated:
         plan.append(("file", init, updated))
