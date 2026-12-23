@@ -405,7 +405,9 @@ function M.agent_request(target, original, request)
     command[#command + 1] = "--conversation"
     command[#command + 1] = request.sessionId
   end
-  local result = vim.system(command, { text = true, timeout = 8000 }):wait()
+  -- The adapter bounds each check itself; this covers a busy machine running several of them.
+  local result = vim.system(command, { text = true, timeout = 20000 }):wait()
+  assert(result.code ~= 124, "Agent session check timed out; notes kept. Try again.")
   assert(result.code == 0, "Agent session unavailable; notes kept. " .. (result.stderr or result.stdout or ""))
   assert(#(result.stdout or "") <= 12 * 1024 * 1024, "Agent reply response is too large")
   local response = vim.json.decode(result.stdout)

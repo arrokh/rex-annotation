@@ -77,10 +77,33 @@ class ClaudeParallelToolsTests(unittest.TestCase):
         with self.assertRaises(replies.ReplyError):
             self.parse(tail)
         byte_limit = sum(len((json.dumps(row) + "\n").encode()) for row in tail)
-        with mock.patch.object(replies, "MAX_TRANSCRIPT_BYTES", byte_limit):
+        with mock.patch.multiple(replies, MAX_TRANSCRIPT_BYTES=byte_limit, LONG_TRANSCRIPT_BYTES=byte_limit):
             self.assertEqual([r["text"] for r in self.parse(rows)], ["After tools. | é猫"])
-        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", len(tail)):
+        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=len(tail), LONG_TRANSCRIPT_ENTRIES=len(tail)):
             self.assertEqual([r["id"] for r in self.parse(rows)], ["answer"])
+
+    def test_long_window_reads_past_the_recent_one(self):
+        rows = parallel_rows()
+        for limit in ({"MAX_TRANSCRIPT_ENTRIES": 3},
+                      {"MAX_TRANSCRIPT_BYTES": sum(len(json.dumps(row)) + 1 for row in rows[7:])}):
+            with self.subTest(limit=limit), mock.patch.multiple(replies, **limit):
+                self.assertEqual([r["id"] for r in self.parse(rows)], ["intro", "answer"])
+                # Send checks the recent window first.
+                recent = replies._parse_transcript("claude", str(self.path), SESSION, recent_first=True)
+                self.assertEqual([r["id"] for r in recent], ["answer"])
+
+    def test_recent_window_decides_when_older_history_is_refused(self):
+        rows = parallel_rows()
+        rows.insert(1, entry("assistant", "old-fork", "prompt", [{"type": "text", "text": "STALE"}], "old-response"))
+        rows.append(entry("user", "next", "answer", "Newest message"))
+        with self.assertRaisesRegex(replies.ReplyError, "ambiguous active branch"):
+            self.parse(rows)
+        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 4):
+            self.assertEqual([r["id"] for r in self.parse(rows)], ["answer"])
+            _, messages, last = replies.read_conversation("claude", str(self.path), SESSION)
+        # Nothing collected from the refused window is kept.
+        self.assertEqual([m["text"] for m in messages], ["Newest message"])
+        self.assertEqual(last["afterReplies"], 1)
 
     def test_each_partial_prefix_is_readable_while_tools_are_running(self):
         rows = parallel_rows()

@@ -2,6 +2,12 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.24
+
+- List more of a long Claude Code, Codex, or Antigravity conversation: the latest 32 MiB instead of 4 MiB. If that much history cannot be read safely, Annotate uses the latest 4 MiB as before.
+- When Rex or Claude is too slow to say which session a pane shows, say so instead of opening the pane's old session. Allow more time first.
+- Show a short message instead of a Python traceback when an agent session cannot be read.
+
 ## 0.2.23
 
 - Open Claude Code conversations where Claude read an image in the middle of a response. 0.2.22 fixed this only for skills.

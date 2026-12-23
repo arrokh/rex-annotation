@@ -18,9 +18,9 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import native_scope
-from session_replies import ReplyError
+from session_replies import ReplyError, ReplyTimeout
 
-AGENTS_TIMEOUT_SECONDS = 3
+AGENTS_TIMEOUT_SECONDS = 5  # A busy Mac can take over 3 s to start a Claude binary it has not run lately.
 MAX_AGENTS_OUTPUT = 1024 * 1024
 
 
@@ -28,6 +28,8 @@ def _pane_title(rex_session: str, rex_block: str) -> Optional[Dict[str, Any]]:
     """Return Rex's terminal title for the pane and the PID that set it."""
     try:
         return native_scope._run_rex_query(["block", "call", "-s", rex_session, "-b", rex_block, "title"])
+    except ReplyTimeout:
+        raise
     except ReplyError:
         return None
 
@@ -42,6 +44,8 @@ def _running_sessions(executable: str) -> Optional[List[Dict[str, Any]]]:
     try:
         result = subprocess.run([executable, "agents", "--json"], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=AGENTS_TIMEOUT_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        raise ReplyTimeout("claude agents timed out")
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0 or len(result.stdout) > MAX_AGENTS_OUTPUT:

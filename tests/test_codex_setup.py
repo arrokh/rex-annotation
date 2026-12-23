@@ -327,7 +327,15 @@ class CodexSetupTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.state()
                 self.pid_path.unlink(missing_ok=True)
-                with mock.patch.object(CODEX, "_RPC_TIMEOUT_SECONDS", 0.15), \
+                write = CODEX._AppServer._write
+
+                def write_then_expire(server, value):
+                    # Shorten the deadline only once the fixture is up and has the stalled
+                    # request, so a busy machine's slow process start cannot use it up.
+                    write(server, value)
+                    if mode == "stall" and value.get("method") == "hooks/list":
+                        server.deadline = CODEX.time.monotonic() + 0.15
+                with mock.patch.object(CODEX._AppServer, "_write", write_then_expire), \
                      mock.patch.object(CODEX, "_MAX_RPC_OUTPUT_BYTES", 1024), \
                      mock.patch.dict(os.environ, {"CODEX_SETUP_FIXTURE_MODE": mode, "CODEX_SETUP_FIXTURE_TARGET": "hooks/list"}):
                     with self.assertRaises(CODEX.CodexSetupError):

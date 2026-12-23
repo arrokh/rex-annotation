@@ -235,6 +235,9 @@ def run(selected=None):
                     actual_size = LIVE.terminal(session, overlay, "size")
                     assert (actual_size["columns"], actual_size["rows"]) == (columns, rows), actual_size
                     heading = "Codex REPLIES" if agent == "codex" else "Claude Code REPLIES"
+                    # Annotate opens the newest reply; Esc goes back to the list.
+                    LIVE.wait_for(session, overlay, lambda s: heading.replace("REPLIES", "REPLY") in s and quote in s)
+                    LIVE.terminal(session, overlay, "write", {"data":"\x1b"})
                     screen = LIVE.wait_for(session, overlay, lambda s: heading in s and "LATEST native reply" in s)
                     assert screen.count(heading) == 1 and "HIDDEN THOUGHT" not in screen and "USER PRIVATE" not in screen and "HIDDEN TOOL RESULT" not in screen and "HIDDEN TOOL CONTEXT" not in screen and "HIDDEN PROGRESS" not in screen, screen
                     assert "private-id" not in screen and "2026-11-10T" not in screen, screen
@@ -258,7 +261,7 @@ def run(selected=None):
                         LIVE.wait_for(session, overlay, lambda s: "Insert into the ORIGINAL pane?" in s)
                         LIVE.terminal(session, overlay, "write", {"data":"i"})
                     LIVE.wait_until_closed(session, overlay)
-                    expected = ("# Terminal annotations\n\n> " + quote + "\n\nFeedback: synthetic note").encode()
+                    expected = ("> " + quote + "\n\nFeedback: synthetic note").encode()
                     sent = b"\x1b[200~" + expected + b"\x1b[201~" + (b"\r" if action == "S" else b"")
                     deadline = time.monotonic() + 3
                     while time.monotonic() < deadline and (not raw.exists() or raw.read_bytes() != sent):
