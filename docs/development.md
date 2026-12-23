@@ -105,9 +105,10 @@ These are product rules, not technical limits. Keep them when you change a reade
   so the list must open fast. Do not extend it to the full history. If too few
   replies appear, read further back until there are 25; do not raise the size
   limits instead.
-- **Bookmarks show everything:** every saved bookmark, and in tab `2` every message
-  you typed in the conversation. That read may take a few seconds, and it runs
-  only when you press `2` or return to that tab. If older messages cannot be listed, the panel says so.
+- **"Your messages" (bookmarks tab `2`) shows only the latest 25 messages you
+  typed**, for the same reason and with the same reading rule. The panel says when
+  the conversation has older ones.
+- **The bookmark list shows every saved bookmark.**
 
 The limits are `REPLIES_COUNT` and `MESSAGES_COUNT` in
 `integrations/session_replies.py` and `integrations/pi/bridge.js`. Keep both

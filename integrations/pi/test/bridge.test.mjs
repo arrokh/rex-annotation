@@ -73,6 +73,8 @@ test('message list keeps the newest within its caps', () => {
   const messages = Array.from({ length: 5 }, (_, index) => ({ id: `m${index}`, timestamp: '', text: 'x'.repeat(10) }));
   assert.deepEqual(capMessages(messages, { totalBytes: 35 }).messages.map(item => item.id), ['m2', 'm3', 'm4']);
   assert.equal(capMessages(messages, { totalBytes: 35 }).truncated, true);
+  const many = capMessages(Array.from({ length: 26 }, (_, index) => ({ id: index, timestamp: '', text: 'x' })));
+  assert.deepEqual([many.messages.length, many.messages[0].id, many.truncated], [25, 1, true]);
   const big = capMessages([{ id: 'big', timestamp: '', text: 'é'.repeat(10) }], { messageBytes: 7 });
   assert.deepEqual(big, { messages: [{ id: 'big', timestamp: '', text: 'ééé', truncated: true }], truncated: false });
 });

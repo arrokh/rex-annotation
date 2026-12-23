@@ -150,9 +150,9 @@ oldest first, with lines kept and terminal escapes removed:
 {"sessionId":"conversation-id","messages":[{"id":"message-id","timestamp":"2026-01-02T03:04:06Z","text":"Your message"}],"truncated":false}
 ```
 
-A message over 256 KiB is cut and marked `"truncated": true`. `messages` reads the
-full transcript, up to its latest 2 GiB. Past 4 MiB or 20,000 messages, or when the
-full transcript is refused, the newest are kept and the list is marked
+A message over 256 KiB is cut and marked `"truncated": true`. `messages` returns
+the latest 25, up to 4 MiB, and reads further back only when the recent part holds
+fewer. When older ones exist or could not be read, the list is marked
 `"truncated": true`.
 Agent-inserted user records are skipped: Claude task notifications, local
 slash commands and their output, bash mode, interrupt markers, compaction

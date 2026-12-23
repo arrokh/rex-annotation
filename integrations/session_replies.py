@@ -18,13 +18,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
 MAX_TRANSCRIPT_ENTRIES = 5000
 # Product rule (docs/development.md, "History limits"): the reply list shows only the latest
-# REPLIES_COUNT replies and must open fast; bookmarks list every message the person typed.
-# Tool output can fill the recent window above, so the reply list reads a wider one only
-# when the narrower one holds too few replies. Count replies; do not raise sizes instead.
+# REPLIES_COUNT replies, and "Your messages" only the latest MESSAGES_COUNT messages. Both
+# must open fast. Tool output can fill the recent window above, so a wider one is read only
+# when the narrower one holds too few. Count items; do not raise sizes instead.
 LONG_TRANSCRIPT_BYTES = 32 * 1024 * 1024
 LONG_TRANSCRIPT_ENTRIES = 50000
 WIDEST_TRANSCRIPT_BYTES = 256 * 1024 * 1024
-ALL_TRANSCRIPT_BYTES = 2 * 1024 * 1024 * 1024
 RECORD_BYTES = 32 * 1024 * 1024
 REPLIES_TOTAL_BYTES = 8 * 1024 * 1024  # Encoded; the Lua side accepts 12 MiB.
 REPLIES_COUNT = 25
@@ -784,7 +783,7 @@ INJECTED_USER_PREFIXES = {
 }
 MESSAGE_TEXT_BYTES = 256 * 1024
 MESSAGES_TOTAL_BYTES = 4 * 1024 * 1024
-MESSAGES_COUNT = 20000
+MESSAGES_COUNT = 25
 
 
 def _typed_message_text(agent: str, raw: Any) -> Optional[str]:
@@ -1178,11 +1177,9 @@ def _opencode_replies(path: Path, conversation_id: str,
                       include_prompts: bool = False,
                       messages: Optional[list] = None,
                       keyed: bool = False,
-                      everything: bool = False):
+                      limit: int = -1):  # SQLite reads a negative LIMIT as none.
     import sqlite3
     from urllib.parse import quote
-
-    limit = -1 if everything else MAX_TRANSCRIPT_ENTRIES  # SQLite reads a negative LIMIT as none.
 
     try:
         resolved = path.expanduser().resolve(strict=True)
@@ -1411,23 +1408,26 @@ def _read_transcript(agent: str, transcript_path: str, conversation_id: str, sco
                      include_prompts: bool = False, collect: bool = False, keyed: bool = False):
     """Return (replies, typed messages, whether older records were left out).
 
-    Scope "replies" reads the narrowest window that holds REPLIES_COUNT replies, "check"
-    the narrowest that proves the conversation, and "all" the widest. Any window may
-    prove it on its own: a narrow one can cut off a needed parent, and a wide one can
-    include an old rewind. So a refused window gives way to the next one.
+    Scope "replies" reads the narrowest window that holds REPLIES_COUNT replies, "messages"
+    the narrowest that holds MESSAGES_COUNT typed messages, and "check" the narrowest that
+    proves the conversation. Any window may prove it on its own: a narrow one can cut off a
+    needed parent, and a wide one can include an old rewind. So a refused window gives way
+    to the next one.
     """
     if agent not in ("claude", "codex", "agy", "opencode"):
         raise ReplyError("unsupported agent: " + agent)
     path = Path(transcript_path)
     options = {"include_prompts": include_prompts, "keyed": keyed}
     if agent == "opencode":
-        found = [] if collect else None
-        return _opencode_replies(path, conversation_id, messages=found, everything=scope == "all", **options), found, False
+        for limit in (MAX_TRANSCRIPT_ENTRIES, -1):
+            found = [] if collect else None
+            result = _opencode_replies(path, conversation_id, messages=found, limit=limit, **options)
+            if scope != "messages" or len(found) >= MESSAGES_COUNT:
+                break
+        return result, found, False
     windows = [(MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_ENTRIES), (LONG_TRANSCRIPT_BYTES, LONG_TRANSCRIPT_ENTRIES),
                (WIDEST_TRANSCRIPT_BYTES, None)]
-    if scope == "all":
-        windows = [(ALL_TRANSCRIPT_BYTES, None)] + windows[::-1]
-    enough = REPLIES_COUNT if scope == "replies" else 0
+    enough = {"replies": REPLIES_COUNT, "messages": MESSAGES_COUNT}.get(scope, 0)
     best = first_error = None
     for window in windows:
         found = [] if collect else None
@@ -1442,9 +1442,8 @@ def _read_transcript(agent: str, transcript_path: str, conversation_id: str, sco
         except ReplyError as error:
             first_error = first_error or error
             continue
-        # The first window that is refused may still hold older records than this one.
-        best = (result, found, truncated or (scope == "all" and first_error is not None))
-        if len(result) >= enough or not truncated:
+        best = (result, found, truncated)
+        if len(found if scope == "messages" else result) >= enough or not truncated:
             break
     if best is None:
         raise first_error
@@ -2032,7 +2031,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 args.agent,
                 record["transcript_path"],
                 record["conversation_id"],
-                "all" if args.command == "messages" else "replies",
+                args.command,
                 include_prompts=getattr(args, "include_prompts", False),
             )
         _ensure_binding_unchanged(binding_path, args.pid, record)

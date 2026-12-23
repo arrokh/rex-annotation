@@ -20,8 +20,8 @@ same Rex host see the same list.
   an `a` create hint in the empty state.
 - Keep the existing overlay placement, focus restoration, and Mac/iOS behavior.
   The panel is usable without reading the current agent transcript.
-- Tab `2` lists the messages you typed in the current pane's conversation. It
-  reads the full transcript through the agent adapters only when you press `2`,
+- Tab `2` lists the latest 25 messages you typed in the current pane's
+  conversation. It reads them through the agent adapters only when you press `2`,
   or when the panel gets focus again on that tab.
   Saving a message creates an ordinary bookmark snapshot; the store stays
   independent of agents and transcripts.
