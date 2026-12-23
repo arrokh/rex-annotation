@@ -600,6 +600,13 @@ class SessionRepliesTests(unittest.TestCase):
         self.assertEqual(last_msg["id"], "m07")
         self.assertEqual(last_msg["afterReplies"], 1)
 
+        # Bookmarks list every message before the revert, in both database versions.
+        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 1):
+            _, every, _, older = replies._read_conversation("opencode", str(db_v1_long), sid_long, "all")
+            self.assertEqual(([m["id"] for m in every], older), (["m01", "m03", "m05", "m07"], False))
+            _, every, _, older = replies._read_conversation("opencode", str(db_v2), sid, "all")
+            self.assertEqual(([m["id"] for m in every], older), (["msg_u1", "msg_u2"], False))
+
     def test_cli_stale_binding_returns_actionable_error(self):
         path = self.transcript_copy("claude_session.jsonl")
         self.register("claude", path, CLAUDE_ID)

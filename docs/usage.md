@@ -234,8 +234,8 @@ See [required tools](setup.md#required-tools) for installation details.
   press `2` in bookmarks, and stays in that panel unless you save it.
 - The reply list shows the **latest 25 replies**, up to 8 MiB. For Claude Code,
   Codex, and Antigravity it reads the latest 4 MiB of the conversation, and up to
-  256 MiB when that holds fewer than 25 replies. OpenCode reads its newest 5,000
-  records. Terminal snapshots cap at 4 MiB.
+  256 MiB when that holds fewer than 25 replies. For OpenCode it
+  reads the newest 5,000 records. Terminal snapshots cap at 4 MiB.
 - Native registrations store private IDs, paths, and process identity, not copied
   replies or feedback. Pi uses a private UID/PID-local Unix socket.
 - The **Last opened** marker persists locally under

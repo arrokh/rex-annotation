@@ -1177,9 +1177,12 @@ def _ms_to_iso(value: Any) -> Optional[str]:
 def _opencode_replies(path: Path, conversation_id: str,
                       include_prompts: bool = False,
                       messages: Optional[list] = None,
-                      keyed: bool = False):
+                      keyed: bool = False,
+                      everything: bool = False):
     import sqlite3
     from urllib.parse import quote
+
+    limit = -1 if everything else MAX_TRANSCRIPT_ENTRIES  # SQLite reads a negative LIMIT as none.
 
     try:
         resolved = path.expanduser().resolve(strict=True)
@@ -1249,14 +1252,14 @@ def _opencode_replies(path: Path, conversation_id: str,
                         "SELECT id, type, seq, time_created, data FROM session_message "
                         "WHERE session_id = ? AND type IN ('user', 'assistant') AND seq < ? "
                         "ORDER BY seq DESC, time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, revert_seq, MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, revert_seq, limit),
                     ).fetchall()
                 else:
                     msg_rows = conn.execute(
                         "SELECT id, type, seq, time_created, data FROM session_message "
                         "WHERE session_id = ? AND type IN ('user', 'assistant') "
                         "ORDER BY seq DESC, time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, limit),
                     ).fetchall()
                 msg_rows.reverse()
 
@@ -1335,13 +1338,13 @@ def _opencode_replies(path: Path, conversation_id: str,
                         "SELECT id, time_created, data FROM message "
                         "WHERE session_id = ? AND (time_created < ? OR (time_created = ? AND id < ?)) "
                         "ORDER BY time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, revert_boundary[0], revert_boundary[0], revert_boundary[1], MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, revert_boundary[0], revert_boundary[0], revert_boundary[1], limit),
                     ).fetchall()
                 else:
                     msg_rows = conn.execute(
                         "SELECT id, time_created, data FROM message "
                         "WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT ?",
-                        (conversation_id, MAX_TRANSCRIPT_ENTRIES),
+                        (conversation_id, limit),
                     ).fetchall()
                 msg_rows.reverse()
 
@@ -1364,7 +1367,7 @@ def _opencode_replies(path: Path, conversation_id: str,
                                 parsed_part = json.loads(pdata)
                             except json.JSONDecodeError:
                                 continue
-                            if isinstance(parsed_part, dict):
+                            if isinstance(parsed_part, dict) and parsed_part.get("type") == "text":
                                 parts_by_msg.setdefault(mid, []).append(parsed_part)
 
                 replies_with_order = []
@@ -1419,7 +1422,7 @@ def _read_transcript(agent: str, transcript_path: str, conversation_id: str, sco
     options = {"include_prompts": include_prompts, "keyed": keyed}
     if agent == "opencode":
         found = [] if collect else None
-        return _opencode_replies(path, conversation_id, messages=found, **options), found, False
+        return _opencode_replies(path, conversation_id, messages=found, everything=scope == "all", **options), found, False
     windows = [(MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_ENTRIES), (LONG_TRANSCRIPT_BYTES, LONG_TRANSCRIPT_ENTRIES),
                (WIDEST_TRANSCRIPT_BYTES, None)]
     if scope == "all":
