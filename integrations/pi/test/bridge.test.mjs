@@ -173,6 +173,31 @@ test('socket binds exact pane and current session; insert preserves newlines wit
   }
 });
 
+test('messages nobody typed are skipped and expanded commands show what was typed', () => {
+  const user = (id, text) => ({ type: 'message', id, message: { role: 'user', content: [{ type: 'text', text }] } });
+  const reply = id => ({ type: 'message', id, message: { role: 'assistant', content: 'ok' } });
+  const skill = '<skill name="review" location="/s/SKILL.md">\nReferences are relative to /s.\n\nLong body\n</skill>';
+  const goal = topic => `[GOAL CONFIRMATION focus=goal]\nThe user invoked it.\n\nTopic the user provided:\n<goal_topic>\n${topic}\n</goal_topic>\n\nHow to draft:\n- Keep short.`;
+  const entries = [
+    user('plain', 'Hello'), reply('r1'),
+    user('skill', skill), user('skill-args', `${skill}\n\nbranch main\nand tests`),
+    user('goal', goal('Ship it')), user('goal-empty', goal('(no topic provided — ask the user)')),
+    user('tweak', '[GOAL TWEAK DRAFT]\nThe user wants to revise.\nCurrent objective:\nOld\nUser request:\nAdd docs'), reply('r2'),
+    user('agent', '<agent-message from="a" to="b">\nDone\n</agent-message>'),
+    user('auto', '<pi_goal_continuation goal_id="g" kind="checkpoint" v="2"/>'),
+    user('auto-long', '<pi_goal_continuation goal_id="g">\nGo on\n</pi_goal_continuation>'), reply('r3'),
+  ];
+  assert.deepEqual(renderMessages(entries).map(item => [item.id, item.text]), [
+    ['plain', 'Hello'], ['skill', '/skill:review'], ['skill-args', '/skill:review branch main\nand tests'],
+    ['goal', '/goal Ship it'], ['goal-empty', '/goal'], ['tweak', '/goal-tweak Add docs'],
+  ]);
+  const last = lastMessage(entries);
+  assert.deepEqual([last.id, last.afterReplies], ['tweak', 1]);
+  // A message that only mentions such a record, or that has an unknown format, stays as it is.
+  for (const text of ['Why <agent-message from="a">x</agent-message>?', '<agent-message> is a tag I saw', '[GOAL CONFIRMATION] new format'])
+    assert.equal(renderMessages([user('m', text)])[0].text, text);
+});
+
 test('an oversized snapshot fails visibly instead of truncating', () => {
   assert.throws(() => renderBranch([{ type: 'message', message: { role: 'user', content: 'x'.repeat(4 * 1024 * 1024) } }]), /exceeds 4 MiB/);
 });
