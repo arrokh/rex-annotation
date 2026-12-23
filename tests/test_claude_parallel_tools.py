@@ -98,7 +98,7 @@ class ClaudeParallelToolsTests(unittest.TestCase):
                 self.assertEqual([r["id"] for r in self.parse(rows)], ["intro", "answer"])
                 self.assertEqual(read.call_count, 3)
 
-    def test_bookmarks_list_every_message_and_the_reply_list_only_the_latest(self):
+    def test_reply_and_message_lists_show_only_the_latest(self):
         # Product rule: docs/development.md, "History limits".
         rows, parent = [], None
         for n in range(40):
@@ -110,17 +110,28 @@ class ClaudeParallelToolsTests(unittest.TestCase):
         listed, last = replies.cap_replies(listed, last)
         self.assertEqual([r["id"] for r in listed], ["reply-%d" % n for n in range(15, 40)])
         self.assertEqual(last["afterReplies"], 24)
-        with mock.patch.multiple(replies, MAX_TRANSCRIPT_ENTRIES=50, LONG_TRANSCRIPT_ENTRIES=50):
-            self.assertEqual(len(replies.read_conversation("claude", str(self.path), SESSION)[0]), 25)
-            _, messages, _, older = replies._read_conversation("claude", str(self.path), SESSION, "all")
-            self.assertEqual((len(messages), older), (40, False))
-            # A full history that is refused gives the newest part, and says so.
+        latest = ["ask-%d" % n for n in range(15, 40)]
+        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 50), \
+             mock.patch.object(replies, "_read_entries", wraps=replies._read_entries) as read:
+            _, messages, _, older = replies._read_conversation("claude", str(self.path), SESSION, "messages")
+            self.assertEqual(([m["id"] for m in messages], older, read.call_count), (latest, True, 1))
+        # A window with many replies but few messages is not enough: read further back.
+        for n in range(30):
+            rows.append(entry("assistant", "more-%d" % n, parent, [{"type": "text", "text": "More"}], "more-%d" % n))
+            parent = "more-%d" % n
+        self.parse(rows)
+        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 50):
+            self.assertEqual(len(replies.read_conversation("claude", str(self.path), SESSION)[1]), 10)
+            _, messages, _, older = replies._read_conversation("claude", str(self.path), SESSION, "messages")
+            kept, cut = replies.cap_messages(messages)
+            self.assertEqual(([m["id"] for m in kept], older or cut), (latest, True))
+            # Older history that is refused gives the newest part, and says so.
             rows.insert(2, entry("assistant", "fork", "ask-0", [{"type": "text", "text": "Old"}], "fork"))
             self.parse(rows)
-            _, messages, _, older = replies._read_conversation("claude", str(self.path), SESSION, "all")
-            self.assertEqual((len(messages), older), (25, True))
+            _, messages, _, older = replies._read_conversation("claude", str(self.path), SESSION, "messages")
+            self.assertEqual((len(messages), older), (10, True))
         bridge = (ROOT / "integrations/pi/bridge.js").read_text(encoding="utf-8")
-        for name, value in (("REPLIES_COUNT", 25), ("MESSAGES_COUNT", 20000)):
+        for name, value in (("REPLIES_COUNT", 25), ("MESSAGES_COUNT", 25)):
             self.assertEqual(getattr(replies, name), value)
             self.assertIn("export const {} = {};".format(name, value), bridge)
 

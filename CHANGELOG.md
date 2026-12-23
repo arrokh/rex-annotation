@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.31
+
+- Bookmarks tab `2` lists only the latest 25 messages you typed, like the reply list, so it opens fast in a long conversation. Saved bookmarks are still all listed. Restart or reload a running Pi to use this.
+
 ## 0.2.30
 
 - `rex-annotation install` keeps your own Rex loader when it is a regular file that already loads this install. 0.2.29 accepted it only as a symlink, and otherwise stopped before setting up any agent.

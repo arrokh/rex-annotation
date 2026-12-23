@@ -600,12 +600,16 @@ class SessionRepliesTests(unittest.TestCase):
         self.assertEqual(last_msg["id"], "m07")
         self.assertEqual(last_msg["afterReplies"], 1)
 
-        # Bookmarks list every message before the revert, in both database versions.
-        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 1):
-            _, every, _, older = replies._read_conversation("opencode", str(db_v1_long), sid_long, "all")
-            self.assertEqual(([m["id"] for m in every], older), (["m01", "m03", "m05", "m07"], False))
-            _, every, _, older = replies._read_conversation("opencode", str(db_v2), sid, "all")
-            self.assertEqual(([m["id"] for m in every], older), (["msg_u1", "msg_u2"], False))
+        # The message list reads past the recent records when they hold too few messages,
+        # and stops at the revert, in both database versions.
+        with mock.patch.object(replies, "MAX_TRANSCRIPT_ENTRIES", 2):
+            for database, session, expected in ((db_v1_long, sid_long, ["m01", "m03", "m05", "m07"]),
+                                                (db_v2, sid, ["msg_u1", "msg_u2"])):
+                _, typed, _, _ = replies._read_conversation("opencode", str(database), session, "messages")
+                self.assertEqual([m["id"] for m in typed], expected)
+            with mock.patch.object(replies, "MESSAGES_COUNT", 1):
+                _, typed, _, _ = replies._read_conversation("opencode", str(db_v1_long), sid_long, "messages")
+                self.assertEqual([m["id"] for m in typed], ["m07"])
 
     def test_cli_stale_binding_returns_actionable_error(self):
         path = self.transcript_copy("claude_session.jsonl")
@@ -811,6 +815,8 @@ class SessionRepliesTests(unittest.TestCase):
         kept, truncated = replies.cap_messages(messages, total_bytes=35, message_bytes=1000)
         self.assertTrue(truncated)
         self.assertEqual([item["id"] for item in kept], ["m2", "m3", "m4"])
+        kept, truncated = replies.cap_messages([{"id": n, "timestamp": "t", "text": "x"} for n in range(26)])
+        self.assertEqual(([item["id"] for item in kept], truncated), (list(range(1, 26)), True))
         kept, truncated = replies.cap_messages([{"id": "big", "timestamp": "t", "text": "é" * 10}],
                                                total_bytes=1000, message_bytes=7)
         self.assertFalse(truncated)

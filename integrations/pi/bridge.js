@@ -68,7 +68,7 @@ export function capReplies(replies, last, { totalBytes = REPLIES_TOTAL_BYTES, re
 }
 export const MESSAGE_BYTES = 256 * 1024;
 export const MESSAGES_TOTAL_BYTES = 4 * 1024 * 1024;
-export const MESSAGES_COUNT = 20000;
+export const MESSAGES_COUNT = 25; // Latest messages only, like the replies.
 
 function isReply(entry) {
   return entry.type === 'message' && entry.message?.role === 'assistant'

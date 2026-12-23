@@ -123,14 +123,14 @@ and submits it at once, like Send in Annotate, then closes the panel. If it
 fails, the panel stays open and the status line shows the reason; see
 [When delivery fails](#when-delivery-fails).
 
-Press `2` to list the messages you typed in the current pane's conversation,
-newest first; press `1` to return to bookmarks. Only `2` reads the agent's
+Press `2` to list the latest 25 messages you typed in the current pane's
+conversation, newest first; press `1` to return to bookmarks. Only `2` reads the agent's
 transcript, each time you show the list. Select a message and press **Enter**: confirm or
 change the title (its first line), edit the text, then save it as a normal
 bookmark. The list returns to your messages so you can save another. Very long
-messages are cut to 256 KiB and marked `[cut]`. The list covers the full
-conversation, up to 20,000 messages and 4 MiB; if older ones are missing, the
-status line says so. A pane without a supported agent shows a notice instead.
+messages are cut to 256 KiB and marked `[cut]`. If the conversation has older
+messages, the status line says so. Saved bookmarks have no such limit. A pane
+without a supported agent shows a notice instead.
 
 Create and edit use a title prompt followed by a text editor. **Enter** saves;
 **Shift+Enter** adds a newline. `q` cancels and asks before discarding edits.
@@ -239,10 +239,12 @@ See [required tools](setup.md#required-tools) for installation details.
   also read the messages you typed: the reply list gets only your last
   message's ID, time, and position. Full message text is read only while you
   use tab `2` in bookmarks, and stays in that panel unless you save it.
-- The reply list shows the **latest 25 replies**, up to 8 MiB. For Claude Code,
+- The reply list shows the **latest 25 replies**, up to 8 MiB, and bookmarks tab
+  `2` the **latest 25 messages** you typed, up to 4 MiB. For Claude Code,
   Codex, and Antigravity it reads the latest 4 MiB of the conversation, and up to
-  256 MiB when that holds fewer than 25 replies. For OpenCode it
-  reads the newest 5,000 records. Terminal snapshots cap at 4 MiB.
+  256 MiB when that holds fewer than 25 of them. For OpenCode it
+  reads the newest 5,000 records, and older ones only when these hold fewer than
+  25 of your messages. Terminal snapshots cap at 4 MiB.
 - Native registrations store private IDs, paths, and process identity, not copied
   replies or feedback. Pi uses a private UID/PID-local Unix socket.
 - The **Last opened** marker persists locally under

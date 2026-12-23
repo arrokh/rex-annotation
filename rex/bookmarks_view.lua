@@ -161,7 +161,7 @@ function M.open(target, store, services)
       source = { error = "No coding agent in this pane. Open bookmarks from an agent pane to list your messages." }
       return
     end
-    -- A very long conversation can take a few seconds. Say so in the header too: the old
+    -- A long conversation can take a moment. Say so in the header too: the old
     -- one describes the other tab or the previous read.
     if state.tab ~= "messages" then show({ "Reading your messages…" }) end
     vim.wo[win].winbar = "Your messages %<· reading…"
