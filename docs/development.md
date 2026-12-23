@@ -46,7 +46,7 @@ Fake-agent checks do not start a real coding agent.
 
 | Check | Command | What it verifies |
 | --- | --- | --- |
-| Full synthetic delivery | `python3 scripts/test-native-overlays.py` | Codex/Claude/CUX picker, comments, insert/Send, focus, and cleanup |
+| Full synthetic delivery | `python3 scripts/test-native-overlays.py` | Codex/Claude/CUX picker, comments, insert/Send, bookmark refresh/Send, focus, and cleanup |
 | One synthetic agent | `python3 scripts/test-native-overlays.py --agent cux` | Focused CUX child-restart and delivery checks; also accepts `claude` or `codex` |
 | Real Claude startup | `python3 scripts/test-native-startup.py --agent claude` | Normal CLI and user-hook registration; no model prompt |
 | Codex resumed startup | `python3 scripts/test-native-startup.py --agent codex --no-fixture-input` | Exact binding before new input, using synthetic saved history |
@@ -107,7 +107,7 @@ These are product rules, not technical limits. Keep them when you change a reade
   limits instead.
 - **Bookmarks show everything:** every saved bookmark, and in tab `2` every message
   you typed in the conversation. That read may take a few seconds, and it runs
-  only when you press `2`. If older messages cannot be listed, the panel says so.
+  only when you press `2` or return to that tab. If older messages cannot be listed, the panel says so.
 
 The limits are `REPLIES_COUNT` and `MESSAGES_COUNT` in
 `integrations/session_replies.py` and `integrations/pi/bridge.js`. Keep both

@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.28
+
+- Press `Ctrl+Enter` on a bookmark, in the list or its detail view, to send it to the agent in the pane you opened the panel from.
+- Bookmarks no longer show old data: tab `2` reads your messages each time you show it, both lists refresh when an open panel gets focus again, and the header changes as soon as reading starts.
+
 ## 0.2.27
 
 - Pi: messages from other agents and automatic goal continuations no longer count as yours, so "Your last message" and the bookmarks list are correct. Skill and goal commands are listed as you typed them, not with their full prompt. Restart or reload a running Pi to use this.

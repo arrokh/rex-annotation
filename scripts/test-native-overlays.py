@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in native reply picker/insert/Send E2E using fake executables, never real agents."""
+"""Opt-in native reply picker/insert/Send/bookmark E2E using fake executables, never real agents."""
 import argparse
 import importlib.util
 import json
@@ -145,6 +145,25 @@ def transcript(agent, path, conversation):
     return text
 
 
+def check_bookmarks(session, block, overlay, agent, path, conversation):
+    """Refresh an open panel by focus, then send a bookmark. Returns the expected payload."""
+    LIVE.wait_for(session, overlay, lambda s: "Live check" in s and "Ctrl+Enter send" in s)
+    LIVE.terminal(session, overlay, "write", {"data":"2"})
+    LIVE.wait_for(session, overlay, lambda s: "Your messages" in s and "reading" not in s)
+    if agent == "claude":
+        row = {"type":"user", "uuid":"u3", "parentUuid":"a2", "sessionId":conversation,
+               "timestamp":"2026-11-10T02:00:01Z", "message":{"role":"user", "content":"TYPED WHILE OPEN"}}
+        with path.open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+        for target in (block, overlay):  # What the shortcut does for a panel that is still open.
+            LIVE.rex("session.focus_block", {"session_id":session, "block_id":target})
+        LIVE.wait_for(session, overlay, lambda s: "TYPED WHILE OPEN" in s)
+    LIVE.terminal(session, overlay, "write", {"data":"1"})
+    LIVE.wait_for(session, overlay, lambda s: "Live check" in s)
+    subprocess.run(["rex", "send-key", "-s", session, "-b", overlay, "ctrl+enter"], check=True, timeout=10)
+    return "Check errors.\nKeep scope small.".encode()
+
+
 def run(selected=None):
     sessions = []
     with tempfile.TemporaryDirectory(prefix="rex-native-overlay-") as directory:
@@ -164,7 +183,7 @@ def run(selected=None):
             for launcher, agent in (("codex", "codex"), ("claude", "claude"), ("cux", "claude")):
                 if selected is not None and launcher != selected:
                     continue
-                for action in ("s", "S"):
+                for action in ("s", "S", "b"):
                     columns, rows = (40, 20) if action == "s" else (120, 35)
                     raw = base / (launcher + action + ".bin")
                     conversation = "11111111-2222-4333-8444-555555555555"
@@ -223,9 +242,15 @@ def run(selected=None):
                             assert matching and matching[0]["native_child_pid"] != old_child, records
                             print("PASS CUX child exit fails closed; resumed child rebinds same wrapper and conversation", flush=True)
                     target = {"session_id":session,"block_id":block,"window_id":window}
+                    data_home = base / "data"
+                    if action == "b":
+                        target["mode"] = "bookmarks"
+                        subprocess.run([sys.executable, str(ROOT / "integrations/bookmark_store.py")], check=True,
+                            capture_output=True, text=True, timeout=10, env=dict(os.environ, XDG_DATA_HOME=str(data_home)),
+                            input=json.dumps({"op":"create", "title":"Live check", "body":"Check errors.\nKeep scope small."}))
                     layer = LIVE.rex("session.new_layer", {"session_id":session,"window_id":window,"focus":True,"bounds":[0,0.05,1,0.9],
                         "layout":{"block":{"flavor":"com.superlogical.terminal.shell","options":{"shell":"none","login":False,
-                        "command":["/usr/bin/env","REX_ANNOTATION_STATE_DIR=" + str(state),"PYTHONDONTWRITEBYTECODE=1",shutil.which("nvim"),
+                        "command":["/usr/bin/env","XDG_DATA_HOME=" + str(data_home),"REX_ANNOTATION_STATE_DIR=" + str(state),"PYTHONDONTWRITEBYTECODE=1",shutil.which("nvim"),
                             "--noplugin","-u","NONE","-i","NONE","-n","-c",
                             "lua dofile(" + json.dumps(str(ROOT / "rex/annotate_view.lua")) + ").start(vim.json.decode(" + json.dumps(json.dumps(target)) + "))"],
                         "exit":{"on_completion":True,"quick_exit_threshold_ms":0}}}}})
@@ -234,35 +259,38 @@ def run(selected=None):
                     LIVE.terminal(session, overlay, "resize", {"columns":columns, "rows":rows})
                     actual_size = LIVE.terminal(session, overlay, "size")
                     assert (actual_size["columns"], actual_size["rows"]) == (columns, rows), actual_size
-                    heading = "Codex REPLIES" if agent == "codex" else "Claude Code REPLIES"
-                    # Annotate opens the newest reply; Esc goes back to the list.
-                    LIVE.wait_for(session, overlay, lambda s: heading.replace("REPLIES", "REPLY") in s and quote in s)
-                    LIVE.terminal(session, overlay, "write", {"data":"\x1b"})
-                    screen = LIVE.wait_for(session, overlay, lambda s: heading in s and "LATEST native reply" in s)
-                    assert screen.count(heading) == 1 and "HIDDEN THOUGHT" not in screen and "USER PRIVATE" not in screen and "HIDDEN TOOL RESULT" not in screen and "HIDDEN TOOL CONTEXT" not in screen and "HIDDEN PROGRESS" not in screen, screen
-                    assert "private-id" not in screen and "2026-11-10T" not in screen, screen
-                    LIVE.terminal(session, overlay, "write", {"data":"\r"})
-                    detail = LIVE.wait_for(session, overlay, lambda s: "REPLY" in s and quote in s and "OLDER reply" not in s)
-                    for shortcut in ("v/V select", "Enter note", "Ctrl+E edit", "m manage", "p preview", "y copy", "Shift+Enter insert", "Ctrl+Enter send", "Ctrl+W wrap", "q close"):
-                        assert shortcut in detail, (columns, rows, shortcut, detail)
-                    if os.environ.get("REX_ANNOTATION_EVIDENCE_DIR"):
-                        evidence = Path(os.environ["REX_ANNOTATION_EVIDENCE_DIR"])
-                        evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        (evidence / (launcher + "-" + str(columns) + "x" + str(rows) + ".txt")).write_text(detail)
-                    LIVE.terminal(session, overlay, "write", {"data":"ggV\rsynthetic note"})
-                    subprocess.run(["rex", "send-key", "-s", session, "-b", overlay, "enter"], check=True, timeout=10)
-                    LIVE.wait_for(session, overlay, lambda s: "1 here / 1 total" in s)
-                    if os.environ.get("REX_ANNOTATION_EVIDENCE_DIR"):
-                        html = LIVE.terminal(session, overlay, "format", {"format":"html","unwrap":True})["content"]
-                        (Path(os.environ["REX_ANNOTATION_EVIDENCE_DIR"]) / (launcher + "-" + str(columns) + "-annotated.html")).write_text(html)
-                    subprocess.run(["rex", "send-key", "-s", session, "-b", overlay,
-                                    "shift+enter" if action == "s" else "ctrl+enter"], check=True, timeout=10)
-                    if action == "s":
-                        LIVE.wait_for(session, overlay, lambda s: "Insert into the ORIGINAL pane?" in s)
-                        LIVE.terminal(session, overlay, "write", {"data":"i"})
+                    if action == "b":
+                        expected = check_bookmarks(session, block, overlay, agent, path, conversation)
+                    else:
+                        heading = "Codex REPLIES" if agent == "codex" else "Claude Code REPLIES"
+                        # Annotate opens the newest reply; Esc goes back to the list.
+                        LIVE.wait_for(session, overlay, lambda s: heading.replace("REPLIES", "REPLY") in s and quote in s)
+                        LIVE.terminal(session, overlay, "write", {"data":"\x1b"})
+                        screen = LIVE.wait_for(session, overlay, lambda s: heading in s and "LATEST native reply" in s)
+                        assert screen.count(heading) == 1 and "HIDDEN THOUGHT" not in screen and "USER PRIVATE" not in screen and "HIDDEN TOOL RESULT" not in screen and "HIDDEN TOOL CONTEXT" not in screen and "HIDDEN PROGRESS" not in screen, screen
+                        assert "private-id" not in screen and "2026-11-10T" not in screen, screen
+                        LIVE.terminal(session, overlay, "write", {"data":"\r"})
+                        detail = LIVE.wait_for(session, overlay, lambda s: "REPLY" in s and quote in s and "OLDER reply" not in s)
+                        for shortcut in ("v/V select", "Enter note", "Ctrl+E edit", "m manage", "p preview", "y copy", "Shift+Enter insert", "Ctrl+Enter send", "Ctrl+W wrap", "q close"):
+                            assert shortcut in detail, (columns, rows, shortcut, detail)
+                        if os.environ.get("REX_ANNOTATION_EVIDENCE_DIR"):
+                            evidence = Path(os.environ["REX_ANNOTATION_EVIDENCE_DIR"])
+                            evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
+                            (evidence / (launcher + "-" + str(columns) + "x" + str(rows) + ".txt")).write_text(detail)
+                        LIVE.terminal(session, overlay, "write", {"data":"ggV\rsynthetic note"})
+                        subprocess.run(["rex", "send-key", "-s", session, "-b", overlay, "enter"], check=True, timeout=10)
+                        LIVE.wait_for(session, overlay, lambda s: "1 here / 1 total" in s)
+                        if os.environ.get("REX_ANNOTATION_EVIDENCE_DIR"):
+                            html = LIVE.terminal(session, overlay, "format", {"format":"html","unwrap":True})["content"]
+                            (Path(os.environ["REX_ANNOTATION_EVIDENCE_DIR"]) / (launcher + "-" + str(columns) + "-annotated.html")).write_text(html)
+                        subprocess.run(["rex", "send-key", "-s", session, "-b", overlay,
+                                        "shift+enter" if action == "s" else "ctrl+enter"], check=True, timeout=10)
+                        if action == "s":
+                            LIVE.wait_for(session, overlay, lambda s: "Insert into the ORIGINAL pane?" in s)
+                            LIVE.terminal(session, overlay, "write", {"data":"i"})
+                        expected = ("> " + quote + "\n\nFeedback: synthetic note").encode()
                     LIVE.wait_until_closed(session, overlay)
-                    expected = ("> " + quote + "\n\nFeedback: synthetic note").encode()
-                    sent = b"\x1b[200~" + expected + b"\x1b[201~" + (b"\r" if action == "S" else b"")
+                    sent = b"\x1b[200~" + expected + b"\x1b[201~" + (b"" if action == "s" else b"\r")
                     deadline = time.monotonic() + 3
                     while time.monotonic() < deadline and (not raw.exists() or raw.read_bytes() != sent):
                         time.sleep(0.05)
@@ -270,7 +298,8 @@ def run(selected=None):
                     view = LIVE.rex("session.view", {"session_id":session})
                     focused = next(w for w in view["windows"] if w["window_id"] == window)["focused_block_id"]
                     assert focused == block, focused
-                    print("PASS fake", launcher, action, "automatic hook binding without annotation launcher, exact reply, Enter note, exact payload, auto-close and source focus", flush=True)
+                    print("PASS fake", launcher, action, "automatic hook binding, bookmark refresh and send, auto-close and source focus" if action == "b" else
+                          "automatic hook binding without annotation launcher, exact reply, Enter note, exact payload, auto-close and source focus", flush=True)
         finally:
             failures = []
             for session in sessions:

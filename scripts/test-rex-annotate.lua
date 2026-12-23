@@ -986,7 +986,7 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
   assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("Review plan", 1, true))
   assert(vim.wo[0].winbar:find("^Bookmarks"), vim.wo[0].winbar)
   vim.fn.feedkeys("2", "xt")
-  eq(1, loads) -- The message list is read once per panel.
+  eq(2, loads) -- Each visit reads again, so new messages appear.
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
 end)
 
@@ -1012,6 +1012,134 @@ test("bookmark tab 2 explains when no agent or message list is available", funct
   vim.fn.feedkeys("2", "xt")
   eq(2, attempts) -- A failed read is retried, not cached.
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("bookmark tabs refresh their header and lists instead of showing old data", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records = { { id = "b1", title = "First", body = "one", revision = 1 },
+    { id = "b2", title = "Second", body = "two", revision = 1 } }
+  local folder, messages, during = "~/old", { { id = "m1", timestamp = "", text = "Old message" } }, nil
+  local focus, loads = nil, 0
+  local panel = view.open({ clipboard = false }, { list = function() return vim.deepcopy(records) end }, {
+    quit = function() end,
+    messages = function()
+      loads = loads + 1
+      if loads < 10 then focus() end -- A focus event during a read must not start another.
+      during = { vim.wo[0].winbar, vim.wo[0].statusline }
+      return { agent = "Codex", folder = folder, messages = vim.deepcopy(messages) }
+    end,
+  })
+  focus = function() vim.api.nvim_exec_autocmds("FocusGained", { buffer = panel.buffer }) end
+  local function row() return vim.api.nvim_get_current_line() end
+  local function text() return table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n") end
+
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  table.insert(records, 1, { id = "b3", title = "From another pane", body = "three", revision = 1 })
+  focus()
+  assert(text():find("From another pane", 1, true), text())
+  assert(row():find("Second", 1, true), row()) -- The selected bookmark stays selected.
+  eq(nil, during) -- Focus alone never reads the agent from tab 1.
+
+  vim.fn.feedkeys("2", "xt")
+  assert(during[1]:find("^Your messages") and during[1]:find("reading", 1, true), during[1])
+  assert(not during[2]:find("3 items", 1, true), during[2])
+  folder = "~/new"
+  messages[2] = { id = "m2", timestamp = "", text = "New message" }
+  focus()
+  assert(text():find("New message", 1, true), text())
+  assert(row():find("Old message", 1, true), row())
+  assert(vim.wo[0].winbar:find("~/new", 1, true), vim.wo[0].winbar)
+  assert(vim.wo[0].statusline:find("2 messages", 1, true), vim.wo[0].statusline)
+  messages[3] = { id = "m3", timestamp = "", text = "Newest message" }
+  vim.fn.feedkeys("2", "xt")
+  assert(text():find("Newest message", 1, true), text())
+  eq(3, loads)
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("Ctrl+Enter sends the selected bookmark from the list or its detail, and keeps the panel on failure", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local sent, quits, failure, notices = {}, 0, nil, {}
+  local panel = view.open({ clipboard = false }, { list = function()
+    return { { id = "b1", title = "First", body = "one", revision = 1 },
+      { id = "b2", title = "Second", body = "two\nlines", revision = 1 } }
+  end }, {
+    quit = function() quits = quits + 1 end,
+    send = function(payload)
+      if failure then error(failure, 0) end
+      sent[#sent + 1] = payload
+    end,
+    messages = function() return { messages = { { id = "m", timestamp = "", text = "Typed" } } } end,
+  })
+  local send = vim.keycode("<C-CR>")
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  failure = "Destination process changed; copy 100% instead\ntrace"
+  vim.fn.feedkeys(send, "xt")
+  eq(0, quits)
+  eq(panel.buffer, vim.api.nvim_get_current_buf())
+  assert(vim.wo[0].statusline:find("copy 100%% instead", 1, true), vim.wo[0].statusline)
+  assert(not vim.wo[0].statusline:find("trace", 1, true), vim.wo[0].statusline)
+  failure = nil
+  vim.fn.feedkeys(send, "xt")
+  eq({ "two\nlines" }, sent)
+  eq(1, quits)
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
+  vim.fn.feedkeys(send, "xt")
+  eq({ "two\nlines", "one" }, sent)
+  eq(2, quits)
+  vim.fn.feedkeys("q", "xt")
+
+  vim.fn.feedkeys("2", "xt")
+  local original_notify = vim.notify
+  vim.notify = function(message) notices[#notices + 1] = message end
+  vim.fn.feedkeys(send, "xt") -- A listed message is not a bookmark, and it may be cut.
+  vim.notify = original_notify
+  eq(2, #sent)
+  assert(notices[1]:find("save this message as a bookmark", 1, true), vim.inspect(notices))
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("sending a bookmark targets the pane's current agent and conversation", function()
+  local view = dofile(root .. "annotate_view.lua")
+  local target = { session_id = "session:test", block_id = "block:source" }
+  local old_system = vim.system
+  local process, sessions, calls, inputs
+  vim.system = function(command, options)
+    local value
+    if command[1] == "rex" then
+      local method, args = command[6], vim.json.decode(options.stdin)
+      eq("block:source", args.block_id)
+      calls[#calls + 1] = method:match("[^.]+$")
+      if calls[#calls] == "process" then value = process
+      elseif calls[#calls] == "modes" then value = { modes = { { number = 2004, ansi = false, set = true } } }
+      else inputs[#inputs + 1] = args.args; value = {} end
+    else
+      eq("replies", command[3]) -- Works before a new conversation has a transcript.
+      calls[#calls + 1] = "replies"
+      value = { sessionId = #sessions > 1 and table.remove(sessions, 1) or sessions[1], replies = {} }
+    end
+    return { wait = function() return { code = 0, stdout = vim.json.encode(value) } end }
+  end
+  local ok, err = pcall(function()
+    process, sessions = { foreground = { pid = 42, path = "/bin/codex" } }, { "s" }
+    calls, inputs = {}, {}
+    view.send_bookmark(target, "Check errors.\nKeep scope.")
+    eq({ { parts = { { paste = "Check errors.\nKeep scope." }, { key = "enter" } } } }, inputs)
+
+    sessions, calls, inputs = { "s", "other" }, {}, {}
+    local sent, message = pcall(view.send_bookmark, target, "text")
+    assert(not sent and tostring(message):find("conversation changed", 1, true), message)
+    eq({}, inputs)
+
+    process, calls = { foreground = { pid = 43, path = "/bin/zsh" } }, {}
+    sent, message = pcall(view.send_bookmark, target, "text")
+    assert(not sent and tostring(message):find("No coding agent", 1, true), message)
+    eq({ "process" }, calls)
+    eq({}, inputs)
+  end)
+  vim.system = old_system
+  assert(ok, err)
 end)
 
 test("startup passes the pane's folder and last message to the picker, and tab 2 reads the same agent", function()
