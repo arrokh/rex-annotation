@@ -1,5 +1,5 @@
--- Shared, local bookmarks UI. Tab 1 never contacts the agent; tab 2 reads your
--- typed messages through services.messages only when you press 2.
+-- Shared, local bookmarks UI. Tab 1 contacts the agent only to send a bookmark; tab 2
+-- reads your typed messages through services.messages each time you show it.
 local source = debug.getinfo(1, "S").source:sub(2)
 local directory = assert(source:match("^(.*[/\\])"), "Missing bookmarks view directory")
 local core = dofile(directory .. "annotate_core.lua")
@@ -121,7 +121,7 @@ local function message_rows(source)
 end
 
 local function bookmark_rows(bookmarks)
-  local lines = { "j/k move · Enter view · 2 your messages · / search · q close", "" }
+  local lines = { "j/k move · Enter view · Ctrl+Enter send · 2 your messages · / search · q close", "" }
   local rows = {}
   for _, bookmark in ipairs(bookmarks) do
     assert(type(bookmark) == "table" and type(bookmark.id) == "string"
@@ -155,16 +155,21 @@ function M.open(target, store, services)
     vim.wo[win].cursorline = true
   end
 
-  -- Read once per panel; a failure is shown and retried on the next press of 2.
+  -- Read every time, so new messages and a changed conversation or folder appear.
   local function read_messages()
-    if source and not source.error then return end
     if not services.messages then
       source = { error = "No coding agent in this pane. Open bookmarks from an agent pane to list your messages." }
       return
     end
-    show({ "Reading your messages…" }) -- A very long conversation can take a few seconds.
+    -- A very long conversation can take a few seconds. Say so in the header too: the old
+    -- one describes the other tab or the previous read.
+    if state.tab ~= "messages" then show({ "Reading your messages…" }) end
+    vim.wo[win].winbar = "Your messages %<· reading…"
+    vim.wo[win].statusline = " Rex Bookmarks · reading your messages… "
     vim.cmd.redraw()
+    state.busy = true
     local ok, result = pcall(services.messages)
+    state.busy = false
     if not ok then
       source = { error = "Could not read your messages: " .. tostring(result):gsub("\n.*", "") }
     elseif type(result) ~= "table" or type(result.messages) ~= "table" then
@@ -174,7 +179,7 @@ function M.open(target, store, services)
     end
   end
 
-  local function render_messages()
+  local function render_messages(selected_id)
     local lines, count
     lines, message_list, count = message_rows(source)
     show(lines)
@@ -184,12 +189,15 @@ function M.open(target, store, services)
       .. (type(source.agent) == "string" and (escape_bar(source.agent) .. " · ") or "")
       .. count .. (count == 1 and " message" or " messages")
       .. (source.truncated == true and " · older messages not shown" or "") .. " · %l/%L "
+    for row, message in pairs(message_list) do
+      if selected_id and message.id == selected_id then state.message_row = row; break end
+    end
     vim.api.nvim_win_set_cursor(win, { math.min(state.message_row, #lines), 0 })
   end
 
   local function render(selected_id)
     if state.tab == "messages" then
-      render_messages()
+      render_messages(selected_id)
       vim.api.nvim_set_current_win(win)
       return
     end
@@ -198,7 +206,7 @@ function M.open(target, store, services)
     local lines
     lines, rows = bookmark_rows(bookmarks)
     show(lines)
-    vim.wo[win].winbar = "Bookmarks %<· 2 your messages · a add · e edit · x x remove"
+    vim.wo[win].winbar = "Bookmarks %<· Ctrl+Enter send · 2 your messages · a add · e edit · x x remove"
     vim.wo[win].statusline = " Rex Bookmarks · " .. #bookmarks .. (#bookmarks == 1 and " item" or " items") .. " · %l/%L "
     local row = 3
     if selected_id then
@@ -214,6 +222,25 @@ function M.open(target, store, services)
     if vim.api.nvim_win_is_valid(win) and vim.api.nvim_buf_is_valid(buffer) then
       render(bookmark_id)
     end
+  end
+
+  -- Paste a bookmark into the agent this panel was opened from, and submit it.
+  local function send(bookmark)
+    vim.wo[win].statusline = " Rex Bookmarks · sending… "
+    vim.cmd.redraw()
+    state.busy = true
+    local ok, err = pcall(function()
+      assert(services.send, "Send is unavailable; copy the bookmark instead")
+      services.send(bookmark.body)
+    end)
+    state.busy = false
+    if ok then
+      if services.quit then services.quit() else vim.cmd("qa!") end
+      return
+    end
+    -- Keep the reason in view: the paste may already have arrived. A narrow pane cuts its end.
+    vim.wo[win].statusline = " Rex Bookmarks · "
+      .. escape_bar((tostring(err):gsub("\n.*", ""):gsub("^.-%.lua:%d+: ", ""))) .. "%<"
   end
 
   -- seed prefills a new bookmark, such as one of your messages.
@@ -288,7 +315,7 @@ function M.open(target, store, services)
       vim.wo[win].number = true
       vim.wo[win].cursorline = true
       vim.wo[win].winbar = bookmark.title:gsub("%%", "%%%%") .. " %<· bookmark"
-      vim.wo[win].statusline = " Rex Bookmarks · y copy · e edit · q/Esc back "
+      vim.wo[win].statusline = " Rex Bookmarks · Ctrl+Enter send · y copy · e edit · q/Esc back "
     end
     local function close_detail()
       if vim.api.nvim_buf_is_valid(detail) then vim.api.nvim_buf_delete(detail, { force = true }) end
@@ -301,6 +328,7 @@ function M.open(target, store, services)
     mapping(detail, "n", "q", back)
     mapping(detail, "n", "<Esc>", back)
     mapping(detail, "n", "e", guarded(function() edit(bookmark, show_detail, close_detail) end))
+    mapping(detail, "n", "<C-CR>", guarded(function() send(bookmark) end))
     mapping(detail, "n", "y", guarded(function()
       assert(target.clipboard ~= false and services.copy, "Clipboard copy is unavailable on this client")
       services.copy(bookmark.body)
@@ -327,16 +355,32 @@ function M.open(target, store, services)
     assert(bookmark, "Select a bookmark first")
     panel.detail = view(bookmark)
   end))
+  mapping(buffer, "n", "<C-CR>", guarded(function()
+    assert(state.tab == "bookmarks", "Press Enter to save this message as a bookmark before you send it")
+    local bookmark = rows[vim.api.nvim_win_get_cursor(win)[1]]
+    assert(bookmark, "Select a bookmark first")
+    send(bookmark)
+  end))
   mapping(buffer, "n", "1", guarded(function()
     state.tab = "bookmarks"
     render()
   end))
-  mapping(buffer, "n", "2", guarded(function()
+  local function show_messages()
+    state.message_row = state.tab == "messages" and vim.api.nvim_win_get_cursor(win)[1] or 3
+    local selected = state.tab == "messages" and message_list[state.message_row]
     read_messages()
-    if state.tab ~= "messages" then state.message_row = 3 end
     state.tab = "messages"
-    render()
-  end))
+    render(selected and selected.id)
+  end
+  mapping(buffer, "n", "2", guarded(show_messages))
+  -- The shortcut brings back a panel that is still open, so its lists can be old by then.
+  vim.api.nvim_create_autocmd("FocusGained", { buffer = buffer, callback = guarded(function()
+    -- Focus events also arrive while a read or Send waits for its process.
+    if state.busy or vim.api.nvim_get_mode().mode ~= "n" or vim.api.nvim_get_current_win() ~= win then return end
+    if state.tab == "messages" then show_messages(); return end
+    local selected = rows[vim.api.nvim_win_get_cursor(win)[1]]
+    render(selected and selected.id)
+  end) })
   mapping(buffer, "n", "a", guarded(function() edit(nil) end))
   mapping(buffer, "n", "e", guarded(function()
     only_bookmarks()
@@ -391,6 +435,7 @@ function M.start(target, extra)
   }
   local services = {
     messages = extra and extra.messages,
+    send = extra and extra.send,
     quit = function() vim.cmd("qa!") end,
     copy = function(payload)
       core.copy_clipboard(target, payload, {

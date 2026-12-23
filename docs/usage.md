@@ -117,9 +117,15 @@ confirm removal. Press `q`/Esc to close or go back. Search matches the visible
 title and body preview. In a bookmark, `y` copies its text on Mac; clipboard copy
 is unavailable from iPhone/iPad.
 
+Press **Ctrl+Enter** on a bookmark, in the list or its detail view, to send its
+full text to the agent in the pane you opened the panel from. It pastes the text
+and submits it at once, like Send in Annotate, then closes the panel. If it
+fails, the panel stays open and the status line shows the reason; see
+[When delivery fails](#when-delivery-fails).
+
 Press `2` to list the messages you typed in the current pane's conversation,
 newest first; press `1` to return to bookmarks. Only `2` reads the agent's
-transcript, once per panel. Select a message and press **Enter**: confirm or
+transcript, each time you show the list. Select a message and press **Enter**: confirm or
 change the title (its first line), edit the text, then save it as a normal
 bookmark. The list returns to your messages so you can save another. Very long
 messages are cut to 256 KiB and marked `[cut]`. The list covers the full
@@ -128,8 +134,8 @@ status line says so. A pane without a supported agent shows a notice instead.
 
 Create and edit use a title prompt followed by a text editor. **Enter** saves;
 **Shift+Enter** adds a newline. `q` cancels and asks before discarding edits.
-Changes are saved immediately and shared the next time another agent opens the
-panel. If another panel changed a bookmark while it was being edited or removed,
+Changes are saved immediately. Another panel shows them when it opens or gets
+focus again; a focused message list also reads new messages. If another panel changed a bookmark while it was being edited or removed,
 the stale operation is refused; reopen the panel and retry against the current
 version.
 
@@ -146,6 +152,7 @@ local user and is not synced between hosts.
 | Bookmark list | `j` / `k`, `/`, Enter | Move, search, and view a bookmark |
 | Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal |
 | Bookmark list | `1` / `2` | Show bookmarks / the messages you typed in this pane |
+| Bookmark list and detail | `Ctrl+Enter` | Send the bookmark immediately to the agent in the source pane |
 | Your messages | Enter | Save the selected message as a bookmark after editing it |
 | Bookmark detail | `y`, `e`, `q` / Esc | Copy text, edit, or return to list (`y` is Mac only) |
 | Bookmark editor | Enter / Shift+Enter, `q` | Save / add a newline; cancel with a discard check |
@@ -230,8 +237,8 @@ See [required tools](setup.md#required-tools) for installation details.
 - Agent reply readers export assistant-visible text. They exclude hidden
   reasoning, system instructions, tools, images, and extension state. They
   also read the messages you typed: the reply list gets only your last
-  message's ID, time, and position. Full message text is read only when you
-  press `2` in bookmarks, and stays in that panel unless you save it.
+  message's ID, time, and position. Full message text is read only while you
+  use tab `2` in bookmarks, and stays in that panel unless you save it.
 - The reply list shows the **latest 25 replies**, up to 8 MiB. For Claude Code,
   Codex, and Antigravity it reads the latest 4 MiB of the conversation, and up to
   256 MiB when that holds fewer than 25 replies. For OpenCode it
@@ -245,7 +252,7 @@ See [required tools](setup.md#required-tools) for installation details.
   `$XDG_DATA_HOME/rex-annotation/bookmarks.json` (default:
   `~/.local/share/rex-annotation/bookmarks.json`), in a `0700` directory and
   `0600` file. The store is capped at 16 MiB. It is not sent to an agent unless
-  you copy it yourself.
+  you send or copy it yourself.
 - Delivery rechecks the saved Rex pane, process, and conversation. It never
   targets whichever pane happens to have focus; unknown or changed targets fail.
 - Force-closing a pane can discard its temporary notes without a warning.

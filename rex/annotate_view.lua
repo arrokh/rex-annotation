@@ -1077,6 +1077,36 @@ function M.load_messages(target)
     truncated = response.truncated == true }
 end
 
+local function pi_sender(target, pid, session_id)
+  return function(value)
+    local ok, result = pcall(core.pi_request, target, pid, { op = "send", sessionId = session_id, text = value })
+    if not ok and tostring(result):find("Unsupported Pi annotation request", 1, true) then
+      error("Pi Send needs the updated rex-annotation bridge; nothing was sent. Reload Pi only when it is safe to clear session-only auth.", 0)
+    end
+    assert(ok, result)
+    return result
+  end
+end
+
+-- Paste a bookmark into the target pane's agent and submit it. The panel opens without
+-- reading the agent, so find its process and conversation now; core.send checks both again.
+function M.send_bookmark(target, payload)
+  local original = detect_agent(target)
+  if not original then error("No coding agent is running in this pane; nothing was sent", 0) end
+  if original.agent == "Pi" then
+    local session_id = core.pi_request(target, original.pid, { op = "status" }).sessionId
+    return core.send(api, target, original, payload, pi_sender(target, original.pid, session_id))
+  end
+  -- "replies" also names a new conversation that has no transcript yet; "validate" does not.
+  local function conversation() return core.agent_request(target, original, { op = "replies" }).sessionId end
+  local ok, session_id = pcall(conversation)
+  -- Like Annotate, still deliver to an Antigravity pane whose conversation cannot be read.
+  if not ok and original.agent ~= "Antigravity" then error(session_id, 0) end
+  return core.send(api, target, original, payload, nil, ok and function()
+    assert(conversation() == session_id, "Agent conversation changed")
+  end or nil)
+end
+
 -- Opt-in launch record for diagnosing which pane an action targeted. IDs and labels only.
 local function write_debug(target)
   local uv = vim.uv
@@ -1154,6 +1184,7 @@ function M.start(target)
     if target.mode == "bookmarks" then
       dofile(directory .. "bookmarks_view.lua").start(target, {
         messages = function() return M.load_messages(target) end,
+        send = function(payload) return M.send_bookmark(target, payload) end,
       })
       return
     end
@@ -1203,15 +1234,7 @@ function M.start(target)
         core.insert(api, target, original, payload, pi_insert, validate_session)
       end,
       send = function(payload)
-        local pi_send = pi_response and function(value)
-          local ok, result = pcall(core.pi_request, target, original.pid,
-            { op = "send", sessionId = pi_response.sessionId, text = value })
-          if not ok and tostring(result):find("Unsupported Pi annotation request", 1, true) then
-            error("Pi Send needs the updated rex-annotation bridge; annotations remain open. Reload Pi only when it is safe to clear session-only auth.")
-          end
-          assert(ok, result)
-          return result
-        end or nil
+        local pi_send = pi_response and pi_sender(target, original.pid, pi_response.sessionId) or nil
         core.send(api, target, original, payload, pi_send, validate_session)
       end,
       quit = function() vim.cmd("qa!") end,

@@ -21,11 +21,14 @@ same Rex host see the same list.
 - Keep the existing overlay placement, focus restoration, and Mac/iOS behavior.
   The panel is usable without reading the current agent transcript.
 - Tab `2` lists the messages you typed in the current pane's conversation. It
-  reads the full transcript through the agent adapters only when you press `2`.
+  reads the full transcript through the agent adapters only when you press `2`,
+  or when the panel gets focus again on that tab.
   Saving a message creates an ordinary bookmark snapshot; the store stays
   independent of agents and transcripts.
-- Viewing a bookmark can offer `y` to copy its text. Do not insert or send it to
-  an agent from this panel; there is no safe, unambiguous target.
+- Viewing a bookmark can offer `y` to copy its text.
+- **Ctrl+Enter** sends a bookmark to the agent in the pane the panel was opened
+  from, never to the focused pane. The panel finds that pane's process and
+  conversation when you press it, and uses the same delivery checks as Annotate.
 
 ## Bookmark and storage
 
