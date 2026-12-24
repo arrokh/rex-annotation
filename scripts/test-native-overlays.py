@@ -149,7 +149,7 @@ def check_bookmarks(session, block, overlay, agent, path, conversation):
     """Refresh an open panel by focus, then send a bookmark. Returns the expected payload."""
     LIVE.wait_for(session, overlay, lambda s: "Live check" in s and "Ctrl+Enter send" in s)
     LIVE.terminal(session, overlay, "write", {"data":"2"})
-    LIVE.wait_for(session, overlay, lambda s: "Your messages" in s and "reading" not in s)
+    LIVE.wait_for(session, overlay, lambda s: "Messages" in s and "reading" not in s)
     if agent == "claude":
         row = {"type":"user", "uuid":"u3", "parentUuid":"a2", "sessionId":conversation,
                "timestamp":"2026-11-10T02:00:01Z", "message":{"role":"user", "content":"TYPED WHILE OPEN"}}

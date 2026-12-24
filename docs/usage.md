@@ -155,7 +155,7 @@ local user and is not synced between hosts.
 | Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal |
 | Bookmark list | `1` / `2` | Show bookmarks / the messages you typed in this pane |
 | Bookmark list and detail | `Ctrl+Enter` | Send the bookmark immediately to the agent in the source pane |
-| Your messages | Enter | Save the selected message as a bookmark after editing it |
+| Messages | Enter | Save the selected message as a bookmark after editing it |
 | Bookmark detail | `y`, `e`, `q` / Esc | Copy text, edit, or return to list (`y` is Mac only) |
 | Bookmark editor | Enter / Shift+Enter, `q` | Save / add a newline; cancel with a discard check |
 | Reply picker | `j` / `k`, `/`, Enter | Move, search, and open a reply |

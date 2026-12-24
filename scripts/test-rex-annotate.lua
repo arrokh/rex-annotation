@@ -780,7 +780,7 @@ test("bookmark panel lists shared text and opens it without an agent transcript"
   })
   local rows = vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false)
   assert(table.concat(rows, "\n"):find("Review checklist", 1, true))
-  assert(vim.wo[0].winbar:find("Bookmarks", 1, true))
+  assert(vim.wo[0].winbar:find("Bookmark ", 1, true))
   vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
   assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("Keep scope small.", 1, true))
   vim.fn.feedkeys("y", "xt")
@@ -962,7 +962,7 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
   assert(rows[4]:find("Old question", 1, true), rows[4])
   eq("  Time │ Message", rows[2])
   eq("       │ No known time", rows[5]) -- An unknown time is left out, not shown as "?".
-  assert(vim.wo[0].winbar:find("Your messages", 1, true), vim.wo[0].winbar)
+  assert(vim.wo[0].winbar:find("Messages", 1, true), vim.wo[0].winbar)
   assert(vim.wo[0].winbar:find("~/work/app", 1, true), vim.wo[0].winbar)
   assert(vim.wo[0].statusline:find("older messages not shown", 1, true), vim.wo[0].statusline)
   eq({ 3, 0 }, vim.api.nvim_win_get_cursor(0))
@@ -984,11 +984,11 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
   eq({ { id = "66666666-6666-4666-8666-666666666666", title = "Review plan",
     body = "Please\treview the plan\nand keep it short\nThanks", updated_at = "2026-01-03T00:00:00.000Z", revision = 1 } }, records)
   eq(panel.buffer, vim.api.nvim_get_current_buf()) -- Back on your messages, ready for another.
-  assert(vim.wo[0].winbar:find("Your messages", 1, true), vim.wo[0].winbar)
+  assert(vim.wo[0].winbar:find("Messages", 1, true), vim.wo[0].winbar)
 
   vim.fn.feedkeys("1", "xt")
   assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("Review plan", 1, true))
-  assert(vim.wo[0].winbar:find("^Bookmarks"), vim.wo[0].winbar)
+  assert(vim.wo[0].winbar:find("^Bookmark "), vim.wo[0].winbar)
   vim.fn.feedkeys("2", "xt")
   eq(2, loads) -- Each visit reads again, so new messages appear.
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
@@ -1005,8 +1005,9 @@ test("bookmark table aligns wide titles, marks cut cells, and refits on resize",
       { id = "b2", title = "A │ B", body = "short", revision = 1 },
     }
   end }
-  local columns = vim.o.columns
-  vim.o.columns = 60
+  vim.cmd("vsplit") -- Set the window width itself: 0.12 ignores 'columns' without a UI.
+  local other = vim.fn.win_getid(vim.fn.winnr("#"))
+  vim.api.nvim_win_set_width(0, 40)
   local panel = view.open({ clipboard = false }, store, { quit = function() end })
   local function check(title_width)
     local rows = vim.api.nvim_buf_get_lines(panel.buffer, 1, -1, false)
@@ -1016,18 +1017,18 @@ test("bookmark table aligns wide titles, marks cut cells, and refits on resize",
     eq("       │ A | B" .. padding .. " │ short", rows[3])
     eq(title_width + 12, vim.fn.strdisplaywidth(rows[2]:sub(1, rows[2]:find("long", 1, true) - 1)))
   end
-  check(21)
+  check(14)
   vim.api.nvim_win_set_cursor(0, { 4, 0 })
-  vim.o.columns = 100
-  vim.api.nvim_exec_autocmds("VimResized", {})
-  check(35)
+  vim.api.nvim_win_set_width(0, 60)
+  vim.api.nvim_exec_autocmds("WinResized", {})
+  check(21)
   eq({ 4, 0 }, vim.api.nvim_win_get_cursor(0))
   eq(1, loads) -- A resize does not read the store again.
   vim.cmd.redraw()
   local position = vim.fn.screenpos(0, 3, 1)
-  eq("…", vim.fn.screenstring(position.row, 100)) -- The last column shows its cut.
+  eq("…", vim.fn.screenstring(position.row, position.col + 59)) -- The last column shows its cut.
+  vim.api.nvim_win_close(other, true)
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
-  vim.o.columns = columns
 end)
 
 test("bookmark tab 2 explains when no agent or message list is available", function()
@@ -1081,7 +1082,7 @@ test("bookmark tabs refresh their header and lists instead of showing old data",
   eq(nil, during) -- Focus alone never reads the agent from tab 1.
 
   vim.fn.feedkeys("2", "xt")
-  assert(during[1]:find("^Your messages") and during[1]:find("reading", 1, true), during[1])
+  assert(during[1]:find("^Messages") and during[1]:find("reading", 1, true), during[1])
   assert(not during[2]:find("3 items", 1, true), during[2])
   folder = "~/new"
   messages[2] = { id = "m2", timestamp = "", text = "New message" }

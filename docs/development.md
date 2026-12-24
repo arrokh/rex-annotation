@@ -105,7 +105,7 @@ These are product rules, not technical limits. Keep them when you change a reade
   so the list must open fast. Do not extend it to the full history. If too few
   replies appear, read further back until there are 25; do not raise the size
   limits instead.
-- **"Your messages" (bookmarks tab `2`) shows only the latest 25 messages you
+- **"Messages" (bookmarks tab `2`) shows only the latest 25 messages you
   typed**, for the same reason and with the same reading rule. The panel says when
   the conversation has older ones.
 - **The bookmark list shows every saved bookmark.**

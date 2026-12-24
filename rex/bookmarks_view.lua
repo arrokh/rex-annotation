@@ -106,7 +106,7 @@ local function age_label(timestamp)
 end
 
 local function message_rows(source)
-  local lines = { "j/k move · Enter save as bookmark · 1 bookmarks · / search · q close", "" }
+  local lines = { "j/k move · Enter save as bookmark · 1 bookmark · / search · q close", "" }
   local rows = {}
   if source.error then
     lines[#lines + 1] = source.error
@@ -142,7 +142,7 @@ local function bookmark_columns(bookmarks, width)
 end
 
 local function bookmark_rows(bookmarks, columns)
-  local lines = { "j/k move · Enter view · Ctrl+Enter send · 2 your messages · / search · q close", "" }
+  local lines = { "j/k move · Enter view · Ctrl+Enter send · 2 messages · / search · q close", "" }
   local rows = {}
   for _, bookmark in ipairs(bookmarks) do
     assert(type(bookmark) == "table" and type(bookmark.id) == "string"
@@ -197,7 +197,7 @@ function M.open(target, store, services)
     -- A long conversation can take a moment. Say so in the header too: the old
     -- one describes the other tab or the previous read.
     if state.tab ~= "messages" then show({ "Reading your messages…" }) end
-    vim.wo[win].winbar = "Your messages %<· reading…"
+    vim.wo[win].winbar = "Messages %<· reading…"
     vim.wo[win].statusline = " Rex Bookmarks · reading your messages… "
     vim.cmd.redraw()
     state.busy = true
@@ -217,7 +217,7 @@ function M.open(target, store, services)
     lines, message_list, count = message_rows(source)
     show(lines, message_columns)
     local folder = type(source.folder) == "string" and source.folder ~= "" and (" · " .. escape_bar(source.folder)) or ""
-    vim.wo[win].winbar = "Your messages %<" .. folder .. " · 1 bookmarks · Enter save as bookmark"
+    vim.wo[win].winbar = "Messages %<" .. folder .. " · 1 bookmark · Enter save as bookmark"
     vim.wo[win].statusline = " Rex Bookmarks · "
       .. (type(source.agent) == "string" and (escape_bar(source.agent) .. " · ") or "")
       .. count .. (count == 1 and " message" or " messages")
@@ -237,7 +237,7 @@ function M.open(target, store, services)
     bookmarks = store.list()
     assert(type(bookmarks) == "table", "Bookmark store returned an invalid list")
     local lines = show_bookmarks()
-    vim.wo[win].winbar = "Bookmarks %<· Ctrl+Enter send · 2 your messages · a add · e edit · x x remove"
+    vim.wo[win].winbar = "Bookmark %<· Ctrl+Enter send · 2 messages · a add · e edit · x x remove"
     vim.wo[win].statusline = " Rex Bookmarks · " .. #bookmarks .. (#bookmarks == 1 and " item" or " items") .. " · %l/%L "
     local row = 3
     if selected_id then

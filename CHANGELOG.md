@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- The reply list and both bookmark tabs are tables with named columns: `Time`, `Notes`, `Reply`; `Edited`, `Title`, `Text`; and `Time`, `Message`. Text that does not fit ends with `…` and adjusts when you resize the pane.
+- The reply list and both bookmark tabs are tables with named columns: `Time`, `Notes`, `Reply`; `Edited`, `Title`, `Text`; and `Time`, `Message`. Text that does not fit ends with `…` and adjusts when you resize the pane. The tabs are now called `Bookmark` and `Messages`.
 
 ## 0.2.32
 
