@@ -14,7 +14,8 @@
    **rex-annotation** with **Bookmark**. On iPad, use the palette if the
    shortcuts do nothing there.
 3. Use `j`/`k` or `/` search, then **Enter** to open a reply. Newest replies are
-   first. Rows show a compact relative time and preview, not internal IDs. Press
+   first. The list is a table: relative time, number of saved notes, and a preview
+   of the reply. A preview that does not fit ends with `…`. Press
    **Esc** in a reply to return to the list without losing saved notes.
    The **Last opened** divider sits just above the reply that was newest the
    previous time you opened this conversation’s picker. It is not selectable.
@@ -113,8 +114,9 @@ then `b`**.
 The panel is shared by Pi, Codex CLI, Claude Code/CUX, and other supported agents.
 Opening it does not read the active agent's transcript. Move with `j`/`k`, search with
 `/`, press **Enter** to view, `a` to create, `e` to edit, and `x` then `x` to
-confirm removal. Press `q`/Esc to close or go back. Search matches the visible
-title and body preview. In a bookmark, `y` copies its text on Mac; clipboard copy
+confirm removal. Press `q`/Esc to close or go back. The table shows when each
+bookmark was last edited, its title, and the start of its text. Text that does not
+fit ends with `…`. Search matches the shown title and the body preview. In a bookmark, `y` copies its text on Mac; clipboard copy
 is unavailable from iPhone/iPad.
 
 Press **Ctrl+Enter** on a bookmark, in the list or its detail view, to send its
@@ -153,7 +155,7 @@ local user and is not synced between hosts.
 | Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal |
 | Bookmark list | `1` / `2` | Show bookmarks / the messages you typed in this pane |
 | Bookmark list and detail | `Ctrl+Enter` | Send the bookmark immediately to the agent in the source pane |
-| Your messages | Enter | Save the selected message as a bookmark after editing it |
+| Messages | Enter | Save the selected message as a bookmark after editing it |
 | Bookmark detail | `y`, `e`, `q` / Esc | Copy text, edit, or return to list (`y` is Mac only) |
 | Bookmark editor | Enter / Shift+Enter, `q` | Save / add a newline; cancel with a discard check |
 | Reply picker | `j` / `k`, `/`, Enter | Move, search, and open a reply |

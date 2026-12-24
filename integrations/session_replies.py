@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
 MAX_TRANSCRIPT_ENTRIES = 5000
 # Product rule (docs/development.md, "History limits"): the reply list shows only the latest
-# REPLIES_COUNT replies, and "Your messages" only the latest MESSAGES_COUNT messages. Both
+# REPLIES_COUNT replies, and "Messages" only the latest MESSAGES_COUNT messages. Both
 # must open fast. Tool output can fill the recent window above, so a wider one is read only
 # when the narrower one holds too few. Count items; do not raise sizes instead.
 LONG_TRANSCRIPT_BYTES = 32 * 1024 * 1024

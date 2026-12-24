@@ -99,6 +99,15 @@ function M.apply(background)
   hl("RexAnnotateHeader", { fg = p.fg_dim, bg = p.bg_alt })
   hl("RexAnnotateHeaderTitle", { fg = p.accent, bg = p.bg_alt, bold = true })
 
+  -- Reply and bookmark tables
+  hl("RexTableHeader", { fg = p.accent, bg = p.bg_alt, bold = true })
+  hl("RexTableRule", { fg = p.border })
+
+  -- Keyboard hints: no background, so they fit both the lists and the help bar
+  hl("RexHintKey", { fg = p.accent, bold = true })
+  hl("RexHintAction", { fg = p.fg_dim })
+  hl("RexHintRule", { fg = p.border })
+
   -- Markdown semantic highlights (fallback renderer)
   hl("RexMarkdownHeading", { fg = p.accent, bold = true })
   hl("RexMarkdownBold", { fg = p.fg_bright, bold = true })

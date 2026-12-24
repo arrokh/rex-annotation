@@ -3,6 +3,7 @@
 local source = debug.getinfo(1, "S").source:sub(2)
 local directory = assert(source:match("^(.*[/\\])"), "Missing bookmarks view directory")
 local core = dofile(directory .. "annotate_core.lua")
+local table_view = dofile(directory .. "annotate_table.lua")
 local M = {}
 
 local function scratch(lines)
@@ -97,8 +98,19 @@ local function default_title(text)
   return vim.fn.strcharpart(trim_title(line), 0, 80)
 end
 
+-- Row 1 of both lists holds the keyboard hints; see show().
+local bookmark_hints = { "j/k move", "Enter view", "Ctrl+Enter send", "a add", "e edit", "xx remove",
+  "2 messages", "/ search", "q/Esc close" }
+local message_hints = { "j/k move", "Enter save as bookmark", "1 bookmark", "/ search", "q/Esc close" }
+local message_columns = { { width = 6, align = "right" } }
+
+local function age_label(timestamp)
+  local age = core.relative_time(timestamp)
+  return age == "?" and "" or age -- Leave an unknown time out.
+end
+
 local function message_rows(source)
-  local lines = { "j/k move · Enter save as bookmark · 1 bookmarks · / search · q close", "" }
+  local lines = { "", "" }
   local rows = {}
   if source.error then
     lines[#lines + 1] = source.error
@@ -109,29 +121,47 @@ local function message_rows(source)
     local message = source.messages[index]
     if type(message) == "table" and type(message.text) == "string" and message.text:find("%S") then
       local excerpt = default_title(message.text)
-      local age = core.relative_time(message.timestamp)
-      lines[#lines + 1] = string.format("%6s  %s%s", age == "?" and "" or age, -- Leave an unknown time out.
-        message.truncated and "[cut] " or "", vim.fn.strcharpart(excerpt, 0, 100))
+      lines[#lines + 1] = table_view.row(message_columns, { age_label(message.timestamp),
+        (message.truncated and "[cut] " or "") .. excerpt })
       rows[#lines] = message
       count = count + 1
     end
   end
-  if count == 0 then lines[#lines + 1] = "No messages from you in this conversation yet." end
+  if count == 0 then
+    lines[#lines + 1] = "No messages from you in this conversation yet."
+  else
+    lines[2] = table_view.row(message_columns, { "Time", "Message" })
+  end
   return lines, rows, count
 end
 
-local function bookmark_rows(bookmarks)
-  local lines = { "j/k move · Enter view · Ctrl+Enter send · 2 your messages · / search · q close", "" }
-  local rows = {}
+-- The title column fits the longest title, up to about a third of the window.
+local function bookmark_columns(bookmarks, width)
+  local longest = #"Title"
   for _, bookmark in ipairs(bookmarks) do
     assert(type(bookmark) == "table" and type(bookmark.id) == "string"
       and type(bookmark.title) == "string" and type(bookmark.body) == "string", "Invalid bookmark data")
+    longest = math.max(longest, vim.api.nvim_strwidth(bookmark.title))
+  end
+  local limit = math.max(12, math.min(48, math.floor(width * 0.35)))
+  return { { width = 6, align = "right" }, { width = math.min(longest, limit) } }
+end
+
+local function bookmark_rows(bookmarks, columns)
+  local lines = { "", "" }
+  local rows = {}
+  for _, bookmark in ipairs(bookmarks) do
     local excerpt = bookmark.body:match("([^\n]+)") or "(blank bookmark)"
     excerpt = excerpt:gsub("[%c]", " "):gsub("%s+", " ")
-    lines[#lines + 1] = vim.fn.strcharpart(bookmark.title, 0, 48) .. "  " .. vim.fn.strcharpart(excerpt, 0, 88)
+    lines[#lines + 1] = table_view.row(columns, { age_label(bookmark.updated_at), bookmark.title,
+      vim.fn.strcharpart(excerpt, 0, 200) })
     rows[#lines] = bookmark
   end
-  if #bookmarks == 0 then lines[#lines + 1] = "No bookmarks yet. Press a to create one." end
+  if #bookmarks == 0 then
+    lines[#lines + 1] = "No bookmarks yet. Press a to create one."
+  else
+    lines[2] = table_view.row(columns, { "Edited", "Title", "Text" })
+  end
   return lines, rows
 end
 
@@ -145,14 +175,23 @@ function M.open(target, store, services)
   local state = { tab = "bookmarks", message_row = 3 }
   local source, message_list = nil, {}
 
-  local function show(lines)
+  local function show(lines, columns, hints)
+    table_view.clear_hints(buffer)
     vim.bo[buffer].modifiable = true
     vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
     vim.bo[buffer].modifiable = false
+    if columns then table_view.decorate(buffer, columns, 2, #lines, lines[2] ~= "" and 2 or nil) end
     vim.api.nvim_win_set_buf(win, buffer)
-    vim.wo[win].wrap = false
-    vim.wo[win].number = false
-    vim.wo[win].cursorline = true
+    table_view.window(win)
+    if hints then table_view.set_hints(buffer, win, hints) end
+  end
+
+  local function show_bookmarks()
+    local columns = bookmark_columns(bookmarks, vim.api.nvim_win_get_width(win))
+    local lines
+    lines, rows = bookmark_rows(bookmarks, columns)
+    show(lines, columns, bookmark_hints)
+    return lines
   end
 
   -- Read every time, so new messages and a changed conversation or folder appear.
@@ -164,7 +203,7 @@ function M.open(target, store, services)
     -- A long conversation can take a moment. Say so in the header too: the old
     -- one describes the other tab or the previous read.
     if state.tab ~= "messages" then show({ "Reading your messages…" }) end
-    vim.wo[win].winbar = "Your messages %<· reading…"
+    vim.wo[win].winbar = "Messages %<· reading…"
     vim.wo[win].statusline = " Rex Bookmarks · reading your messages… "
     vim.cmd.redraw()
     state.busy = true
@@ -182,9 +221,9 @@ function M.open(target, store, services)
   local function render_messages(selected_id)
     local lines, count
     lines, message_list, count = message_rows(source)
-    show(lines)
+    show(lines, message_columns, message_hints)
     local folder = type(source.folder) == "string" and source.folder ~= "" and (" · " .. escape_bar(source.folder)) or ""
-    vim.wo[win].winbar = "Your messages %<" .. folder .. " · 1 bookmarks · Enter save as bookmark"
+    vim.wo[win].winbar = "Messages %<" .. folder
     vim.wo[win].statusline = " Rex Bookmarks · "
       .. (type(source.agent) == "string" and (escape_bar(source.agent) .. " · ") or "")
       .. count .. (count == 1 and " message" or " messages")
@@ -203,10 +242,8 @@ function M.open(target, store, services)
     end
     bookmarks = store.list()
     assert(type(bookmarks) == "table", "Bookmark store returned an invalid list")
-    local lines
-    lines, rows = bookmark_rows(bookmarks)
-    show(lines)
-    vim.wo[win].winbar = "Bookmarks %<· Ctrl+Enter send · 2 your messages · a add · e edit · x x remove"
+    local lines = show_bookmarks()
+    vim.wo[win].winbar = "Bookmark"
     vim.wo[win].statusline = " Rex Bookmarks · " .. #bookmarks .. (#bookmarks == 1 and " item" or " items") .. " · %l/%L "
     local row = 3
     if selected_id then
@@ -381,6 +418,17 @@ function M.open(target, store, services)
     local selected = rows[vim.api.nvim_win_get_cursor(win)[1]]
     render(selected and selected.id)
   end) })
+  -- Refit the hints and the title column.
+  local resize = vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, { callback = guarded(function()
+    if state.busy or not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buffer then return end
+    if state.tab == "messages" then table_view.set_hints(buffer, win, message_hints); return end
+    local cursor = vim.api.nvim_win_get_cursor(win)
+    show_bookmarks()
+    vim.api.nvim_win_set_cursor(win, cursor)
+  end) })
+  vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, { buffer = buffer, once = true, callback = function()
+    pcall(vim.api.nvim_del_autocmd, resize)
+  end })
   mapping(buffer, "n", "a", guarded(function() edit(nil) end))
   mapping(buffer, "n", "e", guarded(function()
     only_bookmarks()
