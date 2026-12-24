@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.32
+
+- Annotate keeps working after you move an agent's tab to another Rex session. Before, Pi failed with "Pi process/pane binding changed", and the other agents could fail until their next reply. Restart or reload a running Pi to use this.
+- The `rex-annotation` skill knows which agent runs it. In Pi it checks the annotation bridge instead of failing on a missing `CODEX_THREAD_ID`.
+
 ## 0.2.31
 
 - Bookmarks tab `2` lists only the latest 25 messages you typed, like the reply list, so it opens fast in a long conversation. Saved bookmarks are still all listed. Restart or reload a running Pi to use this.

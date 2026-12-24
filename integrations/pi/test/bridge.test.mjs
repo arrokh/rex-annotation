@@ -98,8 +98,8 @@ test('Pi starts its bridge with REX_BLOCK alone and rejects a mismatched lookup'
   const handlers = new Map();
   const ctx = { mode: 'tui', ui: { notify() {} }, sessionManager: { getSessionId: () => 'pi-conversation' } };
   rexAnnotate({ on: (name, handler) => handlers.set(name, handler) });
-  const setup = async block_id => writeFile(join(root, 'rex'),
-    `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ session_id: 'session:exact', block_id })}'\n`, { mode: 0o700 });
+  const setup = async (block_id, session_id = 'session:exact') => writeFile(join(root, 'rex'),
+    `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ session_id, block_id })}'\n`, { mode: 0o700 });
   const path = join(socketRoot(), `${process.pid}.sock`);
   try {
     process.env.PATH = `${root}:${process.env.PATH}`;
@@ -113,6 +113,16 @@ test('Pi starts its bridge with REX_BLOCK alone and rejects a mismatched lookup'
     const result = await request(path, { version: 1, pid: process.pid, block: 'block:exact',
       session: 'session:exact', op: 'status' });
     assert.equal(result.sessionId, 'pi-conversation');
+    // The tab moves: same pane, new session. Rex must confirm it before the bridge answers.
+    const ask = session => request(path, { version: 1, pid: process.pid, block: 'block:exact', session, op: 'status' });
+    assert.match((await ask('session:moved')).error, /did not confirm the move/);
+    process.env.REX_SESSION = 'session:exact';
+    await setup('block:exact', 'session:moved');
+    assert.equal((await ask('session:moved')).ok, true);
+    assert.equal((await ask('session:unrelated')).ok, false);
+    await setup('block:other', 'session:elsewhere');
+    assert.equal((await ask('session:elsewhere')).ok, false);
+    assert.equal((await ask('session:moved')).ok, true);
   } finally {
     await handlers.get('session_shutdown')();
     keys.forEach((key, index) => {

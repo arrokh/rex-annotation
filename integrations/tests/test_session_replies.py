@@ -3,9 +3,11 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -403,6 +405,59 @@ class SessionRepliesTests(unittest.TestCase):
         binding = replies._verified_binding("codex", os.getpid(), "rex-session", "skill-block", CODEX_ID)
         self.assertEqual(binding["transcript_path"], str(transcript.resolve()))
 
+    def test_skill_outside_codex_names_the_agent_in_the_pane(self):
+        binaries = Path(self.temporary.name) / "bin"
+        binaries.mkdir()
+        script = INTEGRATIONS / "codex" / "skills" / "rex-annotation" / "scripts" / "register_current.py"
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in ("CODEX_THREAD_ID", "REX_SESSION", "REX_PID")}
+        environment.update(PATH=str(binaries) + os.pathsep + os.environ["PATH"], REX_BLOCK="skill-block")
+
+        def run(foreground):
+            process = json.dumps({"foreground": {"pid": os.getpid(), **foreground}})
+            location = json.dumps({"session_id": "s", "block_id": "skill-block"})
+            (binaries / "rex").write_text(
+                "#!/bin/sh\ncase \"$*\" in *whoami*) echo '{}';; *) echo '{}';; esac\n".format(location, process))
+            (binaries / "rex").chmod(0o700)
+            return subprocess.run([sys.executable, str(script)], text=True, capture_output=True, env=environment)
+
+        root = Path("/tmp/rex-annotate-pi-{}".format(os.getuid()))
+        root.mkdir(mode=0o700, exist_ok=True)
+        path = root / "{}.sock".format(os.getpid())
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        pi = {"path": "/opt/homebrew/bin/node", "argv0": "pi"}
+        missing = run(pi)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("/reload", missing.stderr)
+        self.assertNotIn("CODEX_THREAD_ID", missing.stderr)
+
+        requests = []
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path))
+            server.listen()
+
+            def serve():
+                for answer in ({"ok": True}, {"ok": False, "error": "Pi process/pane binding changed"}):
+                    connection, _ = server.accept()
+                    with connection:
+                        requests.append(json.loads(connection.makefile().readline()))
+                        connection.sendall(json.dumps(answer).encode())
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            connected, refused = run(pi), run(pi)
+            thread.join(5)
+        self.assertEqual((connected.returncode, connected.stderr), (0, ""))
+        self.assertIn("no registration is needed", connected.stdout)
+        self.assertEqual(requests[0], {"version": 1, "pid": os.getpid(), "session": "s", "block": "skill-block", "op": "status"})
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("binding changed", refused.stderr)
+
+        claude = run({"path": "/opt/homebrew/bin/claude"})
+        self.assertEqual(claude.returncode, 1)
+        self.assertIn("Claude Code", claude.stderr)
+        self.assertIn("CODEX_THREAD_ID", run({"path": "/opt/homebrew/bin/codex"}).stderr)
+
     def test_codex_skill_transcript_lookup_uses_exact_thread_and_rejects_ambiguity(self):
         home = Path(self.temporary.name) / "codex-home"
         sessions = home / "sessions" / "2026" / "01" / "02"
@@ -621,6 +676,22 @@ class SessionRepliesTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(stdout, "")
         self.assertIn("does not match rex_session", stderr)
+
+    def test_binding_follows_a_pane_that_moved_to_another_rex_session(self):
+        self.register("claude")
+        here, other = ({"foreground": {"pid": pid, "path": "/opt/homebrew/bin/claude"}} for pid in (os.getpid(), 1))
+        command = ["validate", "--agent", "claude", "--pid", str(os.getpid()),
+                   "--session", "new-session", "--block", "b1", "--conversation", CLAUDE_ID]
+        with mock.patch.object(replies, "_claude_background_binding", return_value=None), \
+             mock.patch.object(native_scope, "_run_rex_process", return_value=other) as query:
+            self.assertIn("does not match rex_session", self.run_cli(command)[2])
+            query.return_value = here
+            self.assertEqual(self.run_cli(command)[0], 0)
+            query.assert_called_with("new-session", "b1")
+            # The next SessionStart must still be able to retire the old record.
+            self.assertTrue(replies.invalidate_binding("claude", os.getpid(), "new-session", "b1"))
+        with self.assertRaisesRegex(replies.ReplyError, "no active reply binding"):
+            replies._current_binding(os.getpid(), "claude", "rex-session", "b1")
 
 
     def claude_rows(self, rows):

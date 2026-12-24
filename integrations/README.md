@@ -60,7 +60,11 @@ recording metadata. Missing or multiple candidates fail closed; it never scans
 for or selects the newest rollout. A new session invalidates its old binding
 even if the new session has no persistent transcript.
 
-The installed `$rex-annotation` skill is an executable fallback. It uses
+The pane is part of a binding. If its tab moves to another Rex session, the
+binding stays valid once Rex confirms that the same process runs in that pane there.
+
+The installed `$rex-annotation` skill is an executable fallback. In another agent
+it registers nothing and says how that agent connects. In Codex it uses
 `CODEX_THREAD_ID` from Codex's tool shell and matches only canonical rollout
 filenames for that UUID. Multiple matching rollouts fail rather than choosing
 the latest. Re-run the skill after any conversation switch if native hooks are
