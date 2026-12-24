@@ -49,8 +49,8 @@ only a new annotation pane, not a Pi reload.
   lacks both: the divider is hidden and tab 2 asks you to reload Pi.
 - `snapshot` and `status`: bounded compatibility/read-only operations.
 
-Inserts and sends require the original Rex session/block/PID, the same Pi
-conversation. Insert requires an idle editor and no queued messages; Send
+Inserts and sends require the original Rex pane and PID, the pane's current Rex
+session, and the same Pi conversation. Insert requires an idle editor and no queued messages; Send
 uses Pi’s follow-up queue when busy without interrupting the current turn.
 Errors preserve the
 annotation pane and draft. Never retry a timeout without checking the source:
@@ -60,6 +60,10 @@ the operation might already have happened.
 
 If Rex supplies only `REX_BLOCK`, the bridge resolves that pane’s session
 with `rex whoami --json` on startup. It refuses a result for a different pane.
+When a request names another session, because the tab moved, the bridge asks Rex
+again and answers only if Rex confirms that this pane is now in that session.
+
+The `/rex-annotation` skill, shared with Codex, only checks this bridge in Pi.
 
 The event-driven socket is `/tmp/rex-annotate-pi-<uid>/<pid>.sock`; its directory
 is private (`0700`) and the socket is `0600`. There is no TCP listener, polling,

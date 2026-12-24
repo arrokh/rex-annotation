@@ -150,7 +150,8 @@ function contentText(content) {
 }
 
 export async function startBridge(getContext, options) {
-  const { pid, session, block, sendMessage } = options;
+  const { pid, block, sendMessage, locateSession } = options;
+  let { session } = options;
   const root = options.root ?? socketRoot();
   await mkdir(root, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
   const stat = await lstat(root);
@@ -165,7 +166,7 @@ export async function startBridge(getContext, options) {
     socket.on('close', () => connections.delete(socket));
     let data = ''; let handled = false;
     socket.setEncoding('utf8');
-    socket.on('data', chunk => {
+    socket.on('data', async chunk => {
       if (handled) return;
       data += chunk;
       if (Buffer.byteLength(data) > LIMIT * 2) { handled = true; socket.end(JSON.stringify({ ok: false, error: 'Request too large' })); return; }
@@ -173,8 +174,16 @@ export async function startBridge(getContext, options) {
       handled = true;
       try {
         const request = JSON.parse(data.trim());
-        if (request.version !== 1 || request.pid !== pid || request.session !== session || request.block !== block)
+        if (request.version !== 1 || request.pid !== pid || request.block !== block)
           throw new Error('Pi process/pane binding changed');
+        if (request.session !== session) {
+          // A pane keeps its ID when its tab moves to another session; only Rex can confirm the move.
+          const current = await locateSession?.().catch(() => undefined);
+          if (socket.destroyed) return; // The caller gave up; never act on its request late.
+          if (current === undefined || request.session !== current)
+            throw new Error('Pi pane is in another Rex session, and Rex did not confirm the move; try again');
+          session = current;
+        }
         const ctx = getContext();
         if (!ctx || ctx.mode !== 'tui') throw new Error('Pi editor is unavailable');
         const sessionId = ctx.sessionManager.getSessionId();

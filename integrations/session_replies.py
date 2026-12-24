@@ -1562,6 +1562,26 @@ def _validate_native_child(record: Dict[str, Any]) -> None:
         raise ReplyError("native child process changed or exited")
 
 
+def _pane_moved(pid: int, rex_session: str, rex_block: str, record: Dict[str, Any]) -> bool:
+    """Whether Rex now shows this bound process and pane in `rex_session`.
+
+    A pane keeps its ID when its tab moves to another session. The record stays as the
+    hook wrote it, so that a concurrent hook is never overwritten.
+    """
+    import native_scope
+
+    if record.get("rex_block") != rex_block:
+        return False
+    try:
+        # Rex finds a pane only in the session that holds it.
+        process = native_scope._run_rex_process(rex_session, rex_block)
+    except native_scope.ReplyTimeout:
+        raise
+    except ReplyError:
+        return False
+    return native_scope._foreground_pid(process) == pid
+
+
 def _current_binding(pid: int, agent: str, rex_session: str, rex_block: str) -> Tuple[Path, Dict[str, Any]]:
     start_identity = _process_start_identity(pid)
     path = _binding_path(_state_directory(), pid, start_identity)
@@ -1574,7 +1594,7 @@ def _current_binding(pid: int, agent: str, rex_session: str, rex_block: str) -> 
         "rex_block": rex_block,
     }
     for key, value in expected.items():
-        if record.get(key) != value:
+        if record.get(key) != value and not (key == "rex_session" and _pane_moved(pid, rex_session, rex_block, record)):
             raise ReplyError("active reply binding does not match {}".format(key))
     _validate_native_child(record)
     _require_token(record.get("conversation_id"), "bound conversation id")
@@ -1910,7 +1930,8 @@ def invalidate_binding(agent: str, pid: int, rex_session: str, rex_block: str) -
         if str(error).startswith(("no active reply binding", "native child process changed or exited")):
             return False
         raise
-    return unregister_binding(agent, pid, rex_session, rex_block, record["conversation_id"])
+    # The record names the pane's old session when its tab has moved.
+    return unregister_binding(agent, pid, record["rex_session"], rex_block, record["conversation_id"])
 
 
 def _codex_thread_id_matches(name: str, thread_id: str) -> bool:
