@@ -130,8 +130,9 @@ test("reply picker shows relative time and preview without IDs or absolute dates
       text = "latest exact reply\nwith Unicode é and pipes |" },
   }, target, services)
   local lines = vim.api.nvim_buf_get_lines(picker.picker, 0, -1, false)
-  eq("    2m  latest exact reply", lines[3])
-  eq("     ?  older reply", lines[4])
+  eq("  Time │ Notes │ Reply", lines[2])
+  eq("    2m │       │ latest exact reply", lines[3])
+  eq("     ? │       │ older reply", lines[4])
   assert(not table.concat(lines, "\n"):find("PI REPLIES", 1, true))
   assert(not table.concat(lines, "\n"):find("private-latest-id", 1, true))
   assert(not table.concat(lines, "\n"):find("deadbeef", 1, true))
@@ -205,15 +206,15 @@ test("last-opened reply is per conversation and frozen until the picker is reope
     eq({}, markers(picker))
     close(picker)
     picker = open("Pi", "thread", { "A", "B", "C", "D" })
-    eq({ "     ?  Reply B" }, markers(picker))
+    eq({ "     ? │       │ Reply B" }, markers(picker))
     eq(6, vim.api.nvim_buf_line_count(picker.picker))
     for _, row in ipairs({ 3, 6, 5 }) do
       assert(picker.select(row):close(false, true))
-      eq({ "     ?  Reply B" }, markers(picker))
+      eq({ "     ? │       │ Reply B" }, markers(picker))
     end
     close(picker)
     picker = open("Pi", "thread", { "A", "B", "C", "D" })
-    eq({ "     ?  Reply D" }, markers(picker))
+    eq({ "     ? │       │ Reply D" }, markers(picker))
     close(picker)
     for _, scope in ipairs({ {"Pi", "other"}, {"Codex", "thread"}, {"Pi", "thread"} }) do
       picker = open(scope[1], scope[2], { "A", "B" })
@@ -245,7 +246,7 @@ test("notes across replies survive Back and preview and insert as one draft", fu
   local id = older.draft:add("older", "second", range)
   local extra = older.draft:add("older", "extra", range)
   assert(older:close(false, true))
-  eq({ { 3, "[2 notes] " } }, note_marks())
+  eq({ { 3, "    2" } }, note_marks())
   vim.api.nvim_win_set_cursor(0, { 4, 0 })
   vim.fn.feedkeys("m", "xt")
   local manager = vim.api.nvim_get_current_buf()
@@ -255,7 +256,7 @@ test("notes across replies survive Back and preview and insert as one draft", fu
   eq(picker.picker, vim.api.nvim_get_current_buf())
   eq(false, vim.api.nvim_buf_is_valid(manager))
   eq({ 4, 0 }, vim.api.nvim_win_get_cursor(0))
-  eq({ { 3, "[1 note] " } }, note_marks())
+  eq({ { 3, "    1" } }, note_marks())
   assert(vim.wo[0].statusline:find("1 note ·", 1, true))
   vim.fn.feedkeys("m" .. vim.keycode("<CR>"), "xt")
   eq({ "second" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
@@ -271,7 +272,7 @@ test("notes across replies survive Back and preview and insert as one draft", fu
   eq(0, #newest.draft.notes)
   newest.draft:add("newest", "first", { 1, 0, 1, 6, mode = "v" })
   assert(newest:close(false, true))
-  eq({ { 2, "[1 note] " }, { 3, "[1 note] " } }, note_marks())
+  eq({ { 2, "    1" }, { 3, "    1" } }, note_marks())
   vim.api.nvim_win_set_cursor(0, { 3, 0 })
   vim.fn.feedkeys("m", "xt")
   eq({ "Reply 1 · [1] L1:1  first", "Reply 2 · [3] L1:1  second" },
@@ -340,7 +341,7 @@ test("reply picker supports another agent title and human-friendly future timest
   local picker = view.pick_replies({ { id = "hidden-id", timestamp = future, text = "future preview" } },
     { block_id = "b" }, {}, "Claude Code")
   local lines = vim.api.nvim_buf_get_lines(picker.picker, 0, -1, false)
-  eq("   +2m  future preview", lines[3])
+  eq("   +2m │       │ future preview", lines[3])
   assert(not lines[3]:find("hidden-id", 1, true))
   assert(vim.wo[0].winbar:find("Claude Code REPLIES", 1, true))
   vim.api.nvim_buf_delete(picker.picker, { force = true })
@@ -361,8 +362,8 @@ test("reply time column stays fixed across compact units and Unicode previews", 
   local lines = vim.api.nvim_buf_get_lines(picker.picker, 0, -1, false)
   for index, case in ipairs(cases) do
     local row = lines[#lines - index + 1]
-    eq(string.format("%6s  猫 preview", case[2]), row)
-    eq(8, vim.fn.strdisplaywidth(row:sub(1, row:find("猫", 1, true) - 1)))
+    eq(string.format("%6s │       │ 猫 preview", case[2]), row)
+    eq(17, vim.fn.strdisplaywidth(row:sub(1, row:find("猫", 1, true) - 1)))
   end
   vim.api.nvim_buf_delete(picker.picker, { force = true })
 end)
@@ -666,6 +667,7 @@ test("detail help remains complete through resize without changing snapshot byte
   local view = dofile(root .. "annotate_view.lua")
   local snapshot = "first line\nsecond é line\nthird"
   local session = view.open(snapshot, { block_id = "b" }, {}, string.rep("detail%猫", 12))
+  local width, height = vim.o.columns, vim.o.lines
   local header_win
   for _, candidate in ipairs(vim.api.nvim_list_wins()) do
     if candidate ~= vim.api.nvim_get_current_win() then header_win = candidate end
@@ -691,6 +693,7 @@ test("detail help remains complete through resize without changing snapshot byte
   local header_buf = vim.api.nvim_win_get_buf(header_win)
   session:close(true)
   eq(false, vim.api.nvim_buf_is_valid(header_buf))
+  vim.o.columns, vim.o.lines = width, height
 end)
 
 test("normal Enter opens the current logical line as a newline-inclusive default", function()
@@ -957,7 +960,8 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
   local rows = vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false)
   assert(rows[3]:find("Please review the plan", 1, true), rows[3]) -- Newest first.
   assert(rows[4]:find("Old question", 1, true), rows[4])
-  eq("        No known time", rows[5]) -- An unknown time is left out, not shown as "?".
+  eq("  Time │ Message", rows[2])
+  eq("       │ No known time", rows[5]) -- An unknown time is left out, not shown as "?".
   assert(vim.wo[0].winbar:find("Your messages", 1, true), vim.wo[0].winbar)
   assert(vim.wo[0].winbar:find("~/work/app", 1, true), vim.wo[0].winbar)
   assert(vim.wo[0].statusline:find("older messages not shown", 1, true), vim.wo[0].statusline)
@@ -988,6 +992,42 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
   vim.fn.feedkeys("2", "xt")
   eq(2, loads) -- Each visit reads again, so new messages appear.
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("bookmark table aligns wide titles, marks cut cells, and refits on resize", function()
+  local view = dofile(root .. "bookmarks_view.lua")
+  local loads = 0
+  local store = { list = function()
+    loads = loads + 1
+    return {
+      { id = "b1", title = string.rep("猫", 30), body = string.rep("long body ", 40), revision = 1,
+        updated_at = os.date("!%Y-%m-%dT%H:%M:%S.000Z", os.time() - 7200) },
+      { id = "b2", title = "A │ B", body = "short", revision = 1 },
+    }
+  end }
+  local columns = vim.o.columns
+  vim.o.columns = 60
+  local panel = view.open({ clipboard = false }, store, { quit = function() end })
+  local function check(title_width)
+    local rows = vim.api.nvim_buf_get_lines(panel.buffer, 1, -1, false)
+    local padding = string.rep(" ", title_width - 5)
+    eq("Edited │ Title" .. padding .. " │ Text", rows[1])
+    assert(rows[2]:find("    2h │ 猫", 1, true) == 1 and rows[2]:find("猫…", 1, true), rows[2])
+    eq("       │ A | B" .. padding .. " │ short", rows[3])
+    eq(title_width + 12, vim.fn.strdisplaywidth(rows[2]:sub(1, rows[2]:find("long", 1, true) - 1)))
+  end
+  check(21)
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  vim.o.columns = 100
+  vim.api.nvim_exec_autocmds("VimResized", {})
+  check(35)
+  eq({ 4, 0 }, vim.api.nvim_win_get_cursor(0))
+  eq(1, loads) -- A resize does not read the store again.
+  vim.cmd.redraw()
+  local position = vim.fn.screenpos(0, 3, 1)
+  eq("…", vim.fn.screenstring(position.row, 100)) -- The last column shows its cut.
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+  vim.o.columns = columns
 end)
 
 test("bookmark tab 2 explains when no agent or message list is available", function()
@@ -2058,13 +2098,13 @@ test("your-last-message divider sits between replies newer and older than your l
   local function close(picker) vim.api.nvim_buf_delete(picker.picker, { force = true }) end
   local ok, err = pcall(function()
     local picker = open({ id = "m", afterReplies = 2 })
-    eq({ { line = "     ?  Reply B", above = true, text = "── Your last message ──" } }, marks(picker))
+    eq({ { line = "     ? │       │ Reply B", above = true, text = "── Your last message ──" } }, marks(picker))
     close(picker)
     picker = open({ id = "m", afterReplies = 4 }) -- No answer yet: the divider tops the list.
-    eq({ { line = "     ?  Reply D", above = true, text = "── Your last message ──" } }, marks(picker))
+    eq({ { line = "     ? │       │ Reply D", above = true, text = "── Your last message ──" } }, marks(picker))
     close(picker)
     picker = open({ id = "m", afterReplies = 0 }) -- Every reply is newer: the divider ends the list.
-    eq({ { line = "     ?  Reply A", above = false, text = "── Your last message ──" } }, marks(picker))
+    eq({ { line = "     ? │       │ Reply A", above = false, text = "── Your last message ──" } }, marks(picker))
     close(picker)
     for _, invalid in ipairs({ false, { id = "m", afterReplies = -1 }, { id = "m", afterReplies = "2" } }) do
       picker = open(invalid or nil)

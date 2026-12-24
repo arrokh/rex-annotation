@@ -99,6 +99,10 @@ function M.apply(background)
   hl("RexAnnotateHeader", { fg = p.fg_dim, bg = p.bg_alt })
   hl("RexAnnotateHeaderTitle", { fg = p.accent, bg = p.bg_alt, bold = true })
 
+  -- Reply and bookmark tables
+  hl("RexTableHeader", { fg = p.accent, bg = p.bg_alt, bold = true })
+  hl("RexTableRule", { fg = p.border })
+
   -- Markdown semantic highlights (fallback renderer)
   hl("RexMarkdownHeading", { fg = p.accent, bold = true })
   hl("RexMarkdownBold", { fg = p.fg_bright, bold = true })

@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## Unreleased
+
+- The reply list and both bookmark tabs are tables with named columns: `Time`, `Notes`, `Reply`; `Edited`, `Title`, `Text`; and `Time`, `Message`. Text that does not fit ends with `…` and adjusts when you resize the pane.
+
 ## 0.2.32
 
 - Annotate keeps working after you move an agent's tab to another Rex session. Before, Pi failed with "Pi process/pane binding changed", and the other agents could fail until their next reply. Restart or reload a running Pi to use this.

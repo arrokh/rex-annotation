@@ -5,6 +5,7 @@ local seen = dofile(directory .. "annotate_seen.lua")
 local summarizer_mod = dofile(directory .. "annotate_summary.lua")
 local theme = dofile(directory .. "annotate_theme.lua")
 local markdown = dofile(directory .. "annotate_markdown.lua")
+local table_view = dofile(directory .. "annotate_table.lua")
 local M = {}
 
 local annotation_palette = {
@@ -692,6 +693,13 @@ end
 
 local relative_time = core.relative_time
 
+-- ASCII time labels fit six cells. Note counts are drawn over the empty second column.
+local reply_columns = { { width = 6, align = "right" }, { width = 5, align = "right" } }
+local note_column = 6 + #" │ "
+local function reply_row(reply, text)
+  return table_view.row(reply_columns, { relative_time(reply.timestamp), "", text })
+end
+
 function M.pick_replies(replies, target, services, agent_title, conversation, state_home, picker_opts)
   picker_opts = picker_opts or {}
   theme.apply()
@@ -702,7 +710,8 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   local heading = agent_title == "Pi" and "PI REPLIES" or agent_title .. " REPLIES"
   assert(type(replies) == "table" and #replies > 0,
     "No visible assistant replies in the active " .. agent_title .. " session")
-  local lines = { "j/k move · Ctrl+D/U scroll · Enter open · p preview · m manage · / search · q/Esc close", "" }
+  local lines = { "j/k move · Ctrl+D/U scroll · Enter open · p preview · m manage · / search · q/Esc close",
+    table_view.row(reply_columns, { "Time", "Notes", "Reply" }) }
   local by_row = {}
   for index = #replies, 1, -1 do
     local reply = replies[index]
@@ -712,12 +721,11 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       agent_title .. " reply contains unsupported control characters")
     local excerpt = reply.text:match("([^\n]+)") or "(blank reply)"
     excerpt = excerpt:gsub("[%c]", " "):gsub("%s+", " ")
-    excerpt = vim.fn.strcharpart(excerpt, 0, 100)
-    -- ASCII time labels fit six cells; previews always start at the same column.
-    lines[#lines + 1] = string.format("%6s  %s", relative_time(reply.timestamp), excerpt)
+    lines[#lines + 1] = reply_row(reply, vim.fn.strcharpart(excerpt, 0, 200))
     by_row[#lines] = reply
   end
   local buf = scratch(lines)
+  table_view.decorate(buf, reply_columns, 2, #lines, 2)
   local last_opened_ns = vim.api.nvim_create_namespace("rex-annotate-picker-last-opened")
   local last_opened_row
   local function apply_last_opened(row)
@@ -763,9 +771,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   apply_last_message()
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, buf)
-  vim.wo[win].wrap = false
-  vim.wo[win].number = false
-  vim.wo[win].cursorline = true
+  table_view.window(win)
   local folder = type(picker_opts.folder) == "string" and picker_opts.folder ~= ""
     and (" %<· " .. statusline_text(picker_opts.folder:gsub("[%c]", " ")) .. " · ") or " %<· "
   vim.wo[win].winbar = statusline_text(heading) .. folder .. "newest first · Enter opens reply"
@@ -783,10 +789,9 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     if count == 0 then
       vim.api.nvim_buf_del_extmark(buf, note_marks, index)
     else
-      -- Put the count before the excerpt so it remains visible in narrow panes.
-      vim.api.nvim_buf_set_extmark(buf, note_marks, row - 1, 8, {
-        id = index, virt_text = { { "[" .. note_count(count) .. "] ", "Special" } },
-        virt_text_pos = "inline",
+      vim.api.nvim_buf_set_extmark(buf, note_marks, row - 1, note_column, {
+        id = index, virt_text = { { string.format("%5d", count), "Special" } },
+        virt_text_pos = "overlay",
       })
     end
   end
@@ -811,10 +816,11 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     local reply = by_row[row]
     if not reply then return end
     clear_pending_mark(row)
-    local updated = string.format("%6s  %s", relative_time(reply.timestamp), summary_text)
+    local updated = reply_row(reply, summary_text)
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, row - 1, row, false, { updated })
     vim.bo[buf].modifiable = false
+    table_view.decorate(buf, reply_columns, row, row)
     refresh_note_mark(row)
     if last_opened_row == row then apply_last_opened(row) end
     if last_message_mark and last_message_mark.row == row then apply_last_message() end
