@@ -1,14 +1,15 @@
 -- Table rows for the reply picker and the bookmarks lists: fixed columns, then
--- one last column that uses the rest of the window.
+-- one last column that uses the rest of the window. Also the keyboard hints above them.
 local M = {}
 local RULE = " │ "
 local namespace = vim.api.nvim_create_namespace("rex-annotate-table")
+local hint_namespace = vim.api.nvim_create_namespace("rex-annotate-hints")
 
 -- Cut text to a display width and mark the cut. Wide characters count as two cells.
 function M.truncate(text, width)
-  if vim.fn.strdisplaywidth(text) <= width then return text end
+  if vim.api.nvim_strwidth(text) <= width then return text end
   local cut = vim.fn.strcharpart(text, 0, width - 1, 1)
-  while vim.fn.strdisplaywidth(cut) > width - 1 do
+  while vim.api.nvim_strwidth(cut) > width - 1 do
     cut = vim.fn.strcharpart(cut, 0, vim.fn.strchars(cut, 1) - 1, 1)
   end
   return cut .. "…"
@@ -20,7 +21,7 @@ function M.row(columns, cells)
   for index, column in ipairs(columns) do
     -- decorate() finds the rules by their character, so keep it out of the fixed cells.
     local cell = M.truncate((cells[index]:gsub("│", "|")), column.width)
-    local padding = string.rep(" ", column.width - vim.fn.strdisplaywidth(cell))
+    local padding = string.rep(" ", column.width - vim.api.nvim_strwidth(cell))
     parts[index] = column.align == "right" and padding .. cell or cell .. padding
   end
   parts[#columns + 1] = cells[#columns + 1]
@@ -52,6 +53,81 @@ function M.window(win)
   vim.wo[win].cursorline = true
   vim.wo[win].list = true
   vim.wo[win].listchars = "tab:  ,extends:…,precedes:…"
+end
+
+-- Break text at the window width, by display cells.
+function M.wrap_cells(text, width)
+  local result, line = {}, ""
+  for index = 0, vim.fn.strchars(text) - 1 do
+    local char = vim.fn.strcharpart(text, index, 1)
+    if line ~= "" and vim.api.nvim_strwidth(line .. char) > width then
+      result[#result + 1], line = line, ""
+    end
+    line = line .. char
+  end
+  result[#result + 1] = line
+  return result
+end
+
+-- Hints are "key action" strings. Return wrapped lines of { text, highlight } chunks.
+function M.hint_lines(hints, width)
+  local lines, line, used = {}, {}, 0
+  for _, hint in ipairs(hints) do
+    local cells = vim.api.nvim_strwidth(hint)
+    if used > 0 and used + 3 + cells > width then
+      lines[#lines + 1], line, used = line, {}, 0
+    end
+    if used > 0 then
+      line[#line + 1] = { " · ", "RexHintRule" }
+      used = used + 3
+    end
+    if cells > width then -- Only in a tiny pane: keep the whole hint readable.
+      for index, part in ipairs(M.wrap_cells(hint, width)) do
+        if index > 1 then lines[#lines + 1], line = line, {} end
+        line[#line + 1] = { part, "RexHintAction" }
+        used = vim.api.nvim_strwidth(part)
+      end
+    else
+      local key, action = hint:match("^(%S+)(.*)$")
+      line[#line + 1] = { key, "RexHintKey" }
+      line[#line + 1] = { action, "RexHintAction" }
+      used = used + cells
+    end
+  end
+  lines[#lines + 1] = line
+  return lines
+end
+
+function M.chunk_text(chunks)
+  return table.concat(vim.tbl_map(function(chunk) return chunk[1] end, chunks))
+end
+
+function M.mark_chunks(buffer, mark_namespace, row, chunks)
+  local column = 0
+  for _, chunk in ipairs(chunks) do
+    vim.api.nvim_buf_set_extmark(buffer, mark_namespace, row, column,
+      { end_col = column + #chunk[1], hl_group = chunk[2] })
+    column = column + #chunk[1]
+  end
+end
+
+-- Draw hints on the first buffer line. Further lines are virtual, so list rows keep
+-- their numbers at every width. Returns how many screen lines the hints use.
+function M.set_hints(buffer, win, hints)
+  local lines = M.hint_lines(hints, math.max(1, vim.api.nvim_win_get_width(win)))
+  vim.api.nvim_buf_clear_namespace(buffer, hint_namespace, 0, -1)
+  vim.bo[buffer].modifiable = true
+  vim.api.nvim_buf_set_lines(buffer, 0, 1, false, { M.chunk_text(lines[1]) })
+  vim.bo[buffer].modifiable = false
+  M.mark_chunks(buffer, hint_namespace, 0, lines[1])
+  if #lines > 1 then
+    vim.api.nvim_buf_set_extmark(buffer, hint_namespace, 0, 0, { virt_lines = vim.list_slice(lines, 2) })
+  end
+  return #lines
+end
+
+function M.clear_hints(buffer)
+  vim.api.nvim_buf_clear_namespace(buffer, hint_namespace, 0, -1)
 end
 
 return M

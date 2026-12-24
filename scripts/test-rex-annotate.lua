@@ -681,7 +681,7 @@ test("detail help remains complete through resize without changing snapshot byte
     local rendered = table.concat(header_lines, "\n")
     assert(#header_lines <= vim.api.nvim_win_get_height(header_win), "header rows are vertically clipped")
     for _, line in ipairs(header_lines) do
-      assert(vim.fn.strdisplaywidth(line) <= vim.api.nvim_win_get_width(header_win), "header line is horizontally clipped")
+      assert(vim.api.nvim_strwidth(line) <= vim.api.nvim_win_get_width(header_win), "header line is horizontally clipped")
     end
     for _, help in ipairs({ "v/V select", "Enter note", "n/N notes", "\\n/\\N search", "Ctrl+E edit", "m manage", "p preview", "y copy", "Shift+Enter insert", "Ctrl+Enter send", "Ctrl+W wrap", "q close" }) do
       assert(rendered:find(help, 1, true), "missing header action " .. help)
@@ -780,7 +780,7 @@ test("bookmark panel lists shared text and opens it without an agent transcript"
   })
   local rows = vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false)
   assert(table.concat(rows, "\n"):find("Review checklist", 1, true))
-  assert(vim.wo[0].winbar:find("Bookmark ", 1, true))
+  eq("Bookmark", vim.wo[0].winbar)
   vim.fn.feedkeys(vim.keycode("<CR>"), "xt")
   assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"):find("Keep scope small.", 1, true))
   vim.fn.feedkeys("y", "xt")
@@ -988,10 +988,73 @@ test("bookmark tab 2 lists your typed messages and saves an edited one as a book
 
   vim.fn.feedkeys("1", "xt")
   assert(table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 0, -1, false), "\n"):find("Review plan", 1, true))
-  assert(vim.wo[0].winbar:find("^Bookmark "), vim.wo[0].winbar)
+  eq("Bookmark", vim.wo[0].winbar)
   vim.fn.feedkeys("2", "xt")
   eq(2, loads) -- Each visit reads again, so new messages appear.
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("the reply list keeps its hints and column names in view after a reply", function()
+  local view = dofile(root .. "annotate_view.lua")
+  for _, count in ipairs({ 3, 25 }) do -- A short list scrolled when the detail help closed.
+    local replies = {}
+    for index = 1, count do replies[index] = { text = "reply " .. index } end
+    local picker = view.pick_replies(replies, { block_id = "b" }, {}, "Codex", nil, nil, { show_preview = false })
+    local last = count + 2
+    for _, row in ipairs({ 3, last }) do
+      vim.api.nvim_win_set_cursor(0, { row, 0 })
+      picker.select(row):close(false, true)
+      vim.cmd.redraw()
+      eq({ row, 0 }, vim.api.nvim_win_get_cursor(0))
+      if row == 3 or count == 3 then eq(1, vim.fn.line("w0")) end
+      assert(vim.fn.line("w$") >= row)
+    end
+    vim.cmd("only")
+    vim.api.nvim_buf_delete(picker.picker, { force = true })
+  end
+end)
+
+test("keyboard hints wrap at every width without moving list rows", function()
+  local bookmarks = dofile(root .. "bookmarks_view.lua")
+  local view = dofile(root .. "annotate_view.lua")
+  local function check(buffer, hints)
+    local ns = vim.api.nvim_get_namespaces()["rex-annotate-hints"]
+    local used = {}
+    for _, width in ipairs({ 70, 30, 12 }) do
+      vim.api.nvim_win_set_width(0, width)
+      vim.api.nvim_exec_autocmds("WinResized", {})
+      local lines = { vim.api.nvim_buf_get_lines(buffer, 0, 1, false)[1] }
+      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buffer, ns, 0, -1, { details = true })) do
+        eq(0, mark[2])
+        for _, chunks in ipairs(mark[4].virt_lines or {}) do
+          lines[#lines + 1] = table.concat(vim.tbl_map(function(chunk) return chunk[1] end, chunks))
+        end
+      end
+      for _, line in ipairs(lines) do assert(vim.fn.strdisplaywidth(line) <= width, line) end
+      local text = table.concat(lines)
+      for _, hint in ipairs(hints) do assert(text:find(hint, 1, true), hint .. " missing in " .. text) end
+      assert(vim.api.nvim_buf_get_lines(buffer, 1, 2, false)[1]:find("│", 1, true)) -- Column names stay on row 2.
+      used[#used + 1] = #lines
+    end
+    assert(used[1] < used[2] and used[2] < used[3], vim.inspect(used))
+  end
+  vim.cmd("vsplit")
+  local other = vim.fn.win_getid(vim.fn.winnr("#"))
+  local panel = bookmarks.open({ clipboard = false }, { list = function()
+    return { { id = "b1", title = "One", body = "text", revision = 1 } }
+  end }, { quit = function() end, messages = function()
+    return { agent = "Codex", messages = { { id = "m1", timestamp = "", text = "Hello" } } }
+  end })
+  check(panel.buffer, { "Enter view", "Ctrl+Enter send", "xx remove", "2 messages", "q/Esc close" })
+  vim.fn.feedkeys("2", "xt")
+  check(panel.buffer, { "Enter save as bookmark", "1 bookmark", "q/Esc close" })
+  vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(false, true)) -- Keep the split open.
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+  local picker = view.pick_replies({ { text = "reply" } }, { block_id = "b" }, {}, "Codex", nil, nil,
+    { show_preview = false })
+  check(picker.picker, { "Enter open", "m manage", "Ctrl+Enter send", "Ctrl+D/U scroll", "q/Esc close" })
+  vim.api.nvim_win_close(other, true)
+  vim.api.nvim_buf_delete(picker.picker, { force = true })
 end)
 
 test("bookmark table aligns wide titles, marks cut cells, and refits on resize", function()

@@ -161,23 +161,10 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   vim.api.nvim_create_autocmd("OptionSet", { group = group, pattern = "background", callback = set_annotation_colors })
   local editor, editor_quote, preview, manager
   local closed = false
-  local function wrap_cells(text, width)
-    local result, line = {}, ""
-    for index = 0, vim.fn.strchars(text) - 1 do
-      local char = vim.fn.strcharpart(text, index, 1)
-      if line ~= "" and vim.fn.strdisplaywidth(line .. char) > width then
-        result[#result + 1], line = line, ""
-      end
-      line = line .. char
-    end
-    result[#result + 1] = line
-    return result
-  end
   local function refresh_header()
     if closed or not vim.api.nvim_win_is_valid(header_win) or not vim.api.nvim_win_is_valid(win) then return end
     local width = math.max(1, vim.api.nvim_win_get_width(header_win))
-    local help = wrap_cells(manager and "ANNOTATIONS" or tostring(source_title or "SNAPSHOT"), width)
-    local line = ""
+    local help = table_view.wrap_cells(manager and "ANNOTATIONS" or tostring(source_title or "SNAPSHOT"), width)
     local actions
     if manager then
       actions = { "j/k move", "Enter edit", "x remove", "q/Esc back" }
@@ -187,18 +174,8 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       if on_back then actions[#actions + 1] = "Esc list" end
       actions[#actions + 1] = "q close"
     end
-    for _, action in ipairs(actions) do
-      local candidate = line == "" and action or (line .. " · " .. action)
-      if vim.fn.strdisplaywidth(candidate) <= width then
-        line = candidate
-      else
-        if line ~= "" then help[#help + 1] = line end
-        local parts = wrap_cells(action, width)
-        for index = 1, #parts - 1 do help[#help + 1] = parts[index] end
-        line = parts[#parts]
-      end
-    end
-    if line ~= "" then help[#help + 1] = line end
+    local title_lines, hints = #help, table_view.hint_lines(actions, width)
+    for _, chunks in ipairs(hints) do help[#help + 1] = table_view.chunk_text(chunks) end
     vim.bo[header].modifiable = true
     vim.api.nvim_buf_set_lines(header, 0, -1, false, help)
     vim.bo[header].modifiable = false
@@ -207,6 +184,9 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       vim.api.nvim_buf_set_extmark(header, header_ns, 0, 0, {
         end_col = #help[1], hl_group = "RexAnnotateHeaderTitle",
       })
+    end
+    for index, chunks in ipairs(hints) do
+      table_view.mark_chunks(header, header_ns, title_lines + index - 1, chunks)
     end
     local available = vim.api.nvim_win_get_height(win) + vim.api.nvim_win_get_height(header_win)
     local height = math.min(#help, math.max(1, available - 3))
@@ -261,6 +241,8 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     if back_to_list and not on_back then return false end
     if not force and (editor or (not back_to_list and dirty()))
         and not discard("Discard unfinished annotations?") then return false end
+    -- Close the help split first. Closing it later resizes and scrolls the list.
+    if back_to_list and vim.api.nvim_win_is_valid(header_win) then vim.api.nvim_win_close(header_win, true) end
     if back_to_list and not on_back() then
       notify("Reply list is no longer available")
       return false
@@ -337,8 +319,8 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
         return nil, vim.tbl_extend("force", common, {
           row = row,
           height = height,
-          title = width >= 54 and " General comment · Enter save / Shift+Enter newline " or " General comment ",
-          footer = " ^Y Yes / ^N No · Esc then q cancel ",
+          title = width >= 54 and " General comment · Enter save · Shift+Enter newline " or " General comment ",
+          footer = " ^Y Yes · ^N No · Esc then q cancel ",
         })
       end
       local quote_height = math.max(1, math.min(4, math.floor((vim.o.lines - 7) / 3)))
@@ -346,8 +328,8 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       return vim.tbl_extend("force", common, { row = 0, height = quote_height, focusable = false,
         title = width >= 28 and " Quote (PgUp/PgDn scroll) " or " Quote " }),
         vim.tbl_extend("force", common, { row = quote_height + 2, height = height,
-          title = width >= 52 and " Enter save / Shift+Enter newline / Esc then q " or " Enter save ",
-          footer = " ^Y Yes / ^N No " })
+          title = width >= 54 and " Enter save · Shift+Enter newline · Esc then q cancel " or " Enter save ",
+          footer = " ^Y Yes · ^N No " })
     end
     local quote_config, modal_config = layout()
     if has_quote then
@@ -710,7 +692,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   local heading = agent_title == "Pi" and "PI REPLIES" or agent_title .. " REPLIES"
   assert(type(replies) == "table" and #replies > 0,
     "No visible assistant replies in the active " .. agent_title .. " session")
-  local lines = { "j/k move · Ctrl+D/U scroll · Enter open · p preview · m manage · / search · q/Esc close",
+  local lines = { "", -- Row 1 holds the keyboard hints; see refresh_hints.
     table_view.row(reply_columns, { "Time", "Notes", "Reply" }) }
   local by_row = {}
   for index = #replies, 1, -1 do
@@ -772,9 +754,16 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, buf)
   table_view.window(win)
+  local hint_height = 1
+  local function refresh_hints()
+    if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then return end
+    hint_height = table_view.set_hints(buf, win, { "j/k move", "Enter open", "m manage", "p preview",
+      "Ctrl+Enter send", "Ctrl+D/U scroll", "/ search", "q/Esc close" })
+  end
+  refresh_hints()
   local folder = type(picker_opts.folder) == "string" and picker_opts.folder ~= ""
     and (" %<· " .. statusline_text(picker_opts.folder:gsub("[%c]", " ")) .. " · ") or " %<· "
-  vim.wo[win].winbar = statusline_text(heading) .. folder .. "newest first · Enter opens reply"
+  vim.wo[win].winbar = statusline_text(heading) .. folder .. "newest first"
   local drafts = core.reply_drafts(target.block_id, #replies, target.heading, target.strip_file_urls)
   local note_marks = vim.api.nvim_create_namespace("rex-annotate-picker-notes")
   local function note_count(count) return count .. (count == 1 and " note" or " notes") end
@@ -896,7 +885,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     if not used_rich then
       vim.wo[preview_win].conceallevel = 0
     end
-    vim.wo[preview_win].winbar = " Reply preview (" .. statusline_text(relative_time(reply.timestamp)) .. ") %<· Enter to annotate"
+    vim.wo[preview_win].winbar = " Reply preview (" .. statusline_text(relative_time(reply.timestamp)) .. ") %<· Enter annotate"
     pcall(vim.api.nvim_win_set_cursor, preview_win, { 1, 0 })
   end
   local function open_reply_preview()
@@ -907,8 +896,11 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       update_reply_preview()
       return
     end
-    local list_height = math.max(5, math.min(#lines + 1, math.floor(vim.o.lines * 0.35)))
-    local preview_height = math.max(5, vim.o.lines - list_height - 2)
+    -- Fit a short list: its rows, the title bar, and the dividers. Wrapped hints get extra room.
+    local rows = #lines + 1 + (last_opened_row and 1 or 0) + (last_message_mark and 1 or 0)
+    local list_height = math.max(5, math.min(rows, math.floor(vim.o.lines * 0.35))) + hint_height - 1
+    -- Two status lines and the command line use the other three.
+    local preview_height = math.max(5, vim.o.lines - list_height - 3)
     vim.api.nvim_set_current_win(win)
     vim.cmd("belowright " .. preview_height .. "new")
     preview_win = vim.api.nvim_get_current_win()
@@ -925,10 +917,14 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     vim.wo[preview_win].statusline = " "
     preview_row = nil
     vim.api.nvim_set_current_win(win)
+    -- Changing buffers and heights can scroll the hints and column names away.
+    -- Neovim still scrolls down when the selected row needs it.
+    vim.fn.winrestview({ topline = 1 })
     update_reply_preview()
   end
   local picker_group = vim.api.nvim_create_augroup("rex-annotate-picker-" .. buf, { clear = true })
   vim.api.nvim_create_autocmd("CursorMoved", { group = picker_group, buffer = buf, callback = update_reply_preview })
+  vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, { group = picker_group, callback = refresh_hints })
   vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, { group = picker_group, buffer = buf, callback = cancel_summaries })
   vim.api.nvim_create_autocmd("VimLeavePre", { group = picker_group, once = true, callback = cancel_summaries })
   local function can_quit()
@@ -968,6 +964,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     local function on_back()
       if not vim.api.nvim_win_is_valid(win) or not vim.api.nvim_buf_is_valid(buf) then return false end
       vim.api.nvim_win_set_buf(win, buf)
+      refresh_hints() -- The pane may have a new width.
       vim.wo[win].wrap = picker_options.wrap
       vim.wo[win].number = picker_options.number
       vim.wo[win].cursorline = picker_options.cursorline
@@ -1013,13 +1010,14 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     local winbar, wrap = vim.wo[win].winbar, vim.wo[win].wrap
     local preview = preview_buffer(win, payload, function()
       vim.api.nvim_win_set_buf(win, buf)
+      refresh_hints()
       vim.wo[win].winbar, vim.wo[win].wrap = winbar, wrap
       vim.fn.winrestview(saved_view)
       open_reply_preview()
     end, guarded(function(kind)
       deliver_draft(kind, payload)
     end))
-    vim.wo[win].winbar = " Feedback preview %<· Esc back · y copy · Shift+Enter insert · Ctrl+Enter send"
+    vim.wo[win].winbar = " Feedback preview %<· Ctrl+Enter send · Shift+Enter insert · y copy · q/Esc back"
     vim.wo[win].wrap = true
     vim.wo[win].linebreak = true
     vim.wo[win].breakindent = true

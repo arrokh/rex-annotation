@@ -81,6 +81,7 @@ python3 scripts/test-rex-annotate-live.py --agents
 | --- | --- |
 | Rex actions and pane launch | [`rex/annotate.lua`](../rex/annotate.lua) |
 | Neovim picker, bookmarks, selection, notes, and help | [`rex/annotate_view.lua`](../rex/annotate_view.lua), [`rex/bookmarks_view.lua`](../rex/bookmarks_view.lua) |
+| List tables and keyboard hints | [`rex/annotate_table.lua`](../rex/annotate_table.lua) |
 | Shared bookmark storage | [`integrations/bookmark_store.py`](../integrations/bookmark_store.py) |
 | Source capture, target checks, and delivery | [`rex/annotate_core.lua`](../rex/annotate_core.lua) |
 | Pi replies and editor operations | [`integrations/pi/`](../integrations/pi/README.md) |
