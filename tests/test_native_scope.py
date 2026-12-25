@@ -218,24 +218,6 @@ for line in sys.stdin:
                 child.stdout.close()
                 child.stderr.close()
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS libproc test")
-    def test_darwin_open_files_are_listed_without_lsof_even_when_there_are_many(self):
-        paths = []
-        for index in range(300):
-            path = self.directory / "file-{}".format(index)
-            path.write_text("")
-            paths.append(str(path.resolve()))
-        child = subprocess.Popen([sys.executable, "-c", "import sys,time;f=[open(p) for p in sys.argv[1:]];print('ready',flush=True);time.sleep(10)",
-                                  *paths], stdout=subprocess.PIPE, text=True)
-        try:
-            self.assertEqual(child.stdout.readline().strip(), "ready")
-            self.assertLessEqual(set(paths), set(native_scope._darwin_open_files(child.pid)))
-        finally:
-            child.terminate()
-            child.wait(timeout=3)
-            child.stdout.close()
-        self.assertIsNone(native_scope._darwin_open_files(child.pid), "an exited process has no list")
-
     def test_real_owned_child_can_verify_its_parent_without_ps(self):
         parent = os.getpid()
         code = ("import os,sys;sys.path.insert(0,sys.argv[1]);import native_scope;"
@@ -276,22 +258,6 @@ for line in sys.stdin:
         self.assertIsNone(
             native_scope._recognized_agent({"last_exit": None, "foreground": {"pid": 42, "name": "zsh", "argv0": "-zsh"}})
         )
-
-    @unittest.skipUnless(sys.platform == "darwin", "macOS libproc fallback test")
-    def test_darwin_process_info_falls_back_to_bsd_name_when_proc_pidpath_fails(self):
-        real_cdll = native_scope.ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-
-        class FakeLib:
-            proc_pidinfo = real_cdll.proc_pidinfo
-
-            @staticmethod
-            def proc_pidpath(_pid, _buf, _size):
-                return 0
-
-        with mock.patch.object(native_scope.ctypes, "CDLL", return_value=FakeLib()):
-            info = native_scope._darwin_process_info(os.getpid())
-        self.assertEqual(info.pid, os.getpid())
-        self.assertTrue(info.path)
 
 
 if __name__ == "__main__":

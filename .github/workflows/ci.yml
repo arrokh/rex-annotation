@@ -3,14 +3,15 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       apple_silicon:
-        description: Run the same checks on Apple Silicon instead of Intel
+        description: Run the macOS checks on Apple Silicon instead of Intel
         type: boolean
         default: false
 
-# Do not spend limited macOS capacity on superseded revisions of the same PR.
+# Cancel superseded revisions of the same PR. Runs on main are never cancelled.
 concurrency:
   group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -19,7 +20,39 @@ permissions:
   contents: read
 
 jobs:
-  tests:
+  linux:
+    # The ruleset for main requires this check by name. Rename both together.
+    name: Tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Install pinned Neovim binary
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive="nvim-linux-x86_64.tar.gz"
+          sha=bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12
+          curl --fail --location --retry 3 --output "$archive" "https://github.com/neovim/neovim/releases/download/v0.12.7/$archive"
+          echo "$sha  $archive" | sha256sum --check
+          tar -xzf "$archive"
+          echo "$PWD/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Unit and integration fixtures
+        run: npm test
+
+  macos:
+    name: Tests and Homebrew package (macOS)
+    # Pull requests never use a macOS runner.
+    if: github.event_name != 'pull_request'
+    needs: linux
     # Use the standard Intel pool while hosted macOS arm64 capacity is constrained.
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15

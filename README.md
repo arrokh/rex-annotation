@@ -1,5 +1,7 @@
 # Rex Annotation
 
+[![Checks on main](https://github.com/arrokh/rex-annotation/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/arrokh/rex-annotation/actions/workflows/ci.yml?query=branch%3Amain)
+
 **Quote a coding agent’s reply and give feedback on the exact lines, without leaving Rex.**
 
 Say an agent proposes a migration. Select the line that says “drop the old table,”
