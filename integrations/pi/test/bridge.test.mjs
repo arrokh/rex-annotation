@@ -136,11 +136,12 @@ test('Pi starts its bridge with REX_BLOCK alone and rejects a mismatched lookup'
 test('socket binds exact pane and current session; insert preserves newlines without submitting', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rex-pi-bridge-test-'));
   let editor = 'existing draft\n'; let session = 'conversation-one'; let idle = true;
+  let keepsText = true; // Like Pi's own editor, but for its tabs, which become four spaces.
   let branchEntries = branch;
   const sent = [];
   const ctx = { mode: 'tui', hasUI: true, isIdle: () => idle, hasPendingMessages: () => false,
     sessionManager: { getSessionId: () => session, getBranch: () => branchEntries },
-    ui: { getEditorText: () => editor, setEditorText: text => { editor = text; } } };
+    ui: { getEditorText: () => editor, setEditorText: text => { editor = keepsText ? text.replaceAll('\t', '    ') : 'something else'; } } };
   const bridge = await startBridge(() => ctx, { root, pid: process.pid, session: 'session:test', block: 'block:test',
     sendMessage: (text, options) => sent.push({ text, options }) });
   const binding = { version: 1, pid: process.pid, session: 'session:test', block: 'block:test' };
@@ -168,6 +169,13 @@ test('socket binds exact pane and current session; insert preserves newlines wit
     assert.equal(editor, 'existing draft\n' + payload);
     assert.equal((await request(bridge.path, { ...binding, op: 'send', sessionId: session, text: payload })).ok, true);
     assert.deepEqual(sent, [{ text: payload, options: { deliverAs: 'followUp' } }]);
+    editor = '';
+    assert.equal((await request(bridge.path, { ...binding, op: 'insert', sessionId: session, text: 'if x:\n\treturn' })).ok, true);
+    assert.equal(editor, 'if x:\n    return');
+    keepsText = false;
+    assert.match((await request(bridge.path, { ...binding, op: 'insert', sessionId: session, text: 'text' })).error, /inspect draft/);
+    keepsText = true;
+    editor = 'existing draft\n' + payload;
     session = 'conversation-two';
     assert.equal((await request(bridge.path, { ...binding, op: 'insert', sessionId: 'conversation-one', text: 'wrong session' })).ok, false);
     assert.equal((await request(bridge.path, { ...binding, op: 'insert', sessionId: session, text: 'bad\x1b[201~' })).ok, false);

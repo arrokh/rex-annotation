@@ -6,11 +6,13 @@ import errno
 import json
 import os
 import re
+import select
 import selectors
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections import namedtuple
 from typing import Any, Callable, Dict, List, Optional
@@ -798,7 +800,88 @@ def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foregr
     raise ReplyError("no OpenCode session matches the active pane title; start a turn and retry")
 
 
+class RexConnection:
+    """One `rex` process that answers many questions about panes, for run_session_replies.py serve.
+
+    Every answer is asked anew. Only questions go through it, so asking again is always safe.
+    """
+
+    SCRIPT = """
+for line in io.lines() do
+  local ask = rex.json.decode(line)
+  local ok, result = pcall(rex.call, "com.superlogical.terminal." .. ask.method,
+    { session_id = ask.session, block_id = ask.block, args = {} })
+  io.write(rex.json.encode({ ok = ok and type(result) == "table", result = ok and result or nil }), "\\n")
+  io.flush()
+end
+"""
+
+    def __init__(self, session: str) -> None:
+        self.session = session
+        self.lock = threading.Lock()
+        self.process: Optional[subprocess.Popen] = None
+
+    def connect(self) -> None:
+        """Start the process if it is not running. Without it, every question starts its own."""
+        with self.lock:
+            if self.process and self.process.poll() is None:
+                return
+            self.close()
+            executable = shutil.which("rex")
+            if not executable:
+                return
+            try:
+                self.process = subprocess.Popen(
+                    [executable, "--autostart=false", "--timeout", "{}s".format(REX_CLI_TIMEOUT_SECONDS), "do",
+                     "-s", self.session, "-e", self.SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, close_fds=True, bufsize=0)
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process:
+            process.kill()
+            process.wait()
+            process.stdin.close()
+            process.stdout.close()
+
+    def ask(self, method: str, session: str, block: str) -> Optional[Dict[str, Any]]:
+        """Return the answer, or None if the question needs a process of its own."""
+        with self.lock:
+            if not self.process or session != self.session:
+                return None
+            deadline = time.monotonic() + REX_TIMEOUT_SECONDS
+            output = b""
+            try:
+                question = json.dumps({"method": method, "session": session, "block": block}) + "\n"
+                os.write(self.process.stdin.fileno(), question.encode("utf-8"))
+                while not output.endswith(b"\n"):
+                    ready = select.select([self.process.stdout], [], [], max(0, deadline - time.monotonic()))[0]
+                    if not ready:
+                        self.close()
+                        raise ReplyTimeout("Rex foreground process query timed out")
+                    chunk = os.read(self.process.stdout.fileno(), 65536)
+                    if not chunk or len(output) > MAX_REX_OUTPUT:
+                        raise ValueError
+                    output += chunk
+                answer = json.loads(output.decode("utf-8"))
+                if answer["ok"] is True and isinstance(answer["result"], dict):
+                    return answer["result"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            self.close()  # Rex may have restarted. The next request connects again.
+            return None
+
+
+rex_connection: Optional[RexConnection] = None
+
+
 def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
+    if rex_connection and environ is None and arguments[:3] == ["block", "call", "-s"] and len(arguments) == 7:
+        answer = rex_connection.ask(arguments[6], arguments[3], arguments[5])
+        if answer is not None:
+            return answer
     executable = shutil.which("rex")
     if not executable:
         raise ReplyError("cannot locate the Rex executable")

@@ -52,6 +52,19 @@ the built-in renderer, and `floor` rows are bare Neovim: a key cannot get faster
 The picker draws replies ahead of time (`draw_ahead` in `rex/annotate_view.lua`). A drawn reply
 must look exactly like one drawn when you open it; a test compares both.
 
+## Processes that are ready before a delivery
+
+Starting a `rex` process takes about 20 ms and Python about 25 ms. So once a view is drawn,
+`get_ready` in `rex/annotate_core.lua` starts them, and they wait for input:
+
+- **Rex steps:** `rex do --args -` processes. Each one runs a single step, then ends. It connects to
+  Rex only when it has all of its arguments, so a process that is lost while waiting did nothing.
+- **Checker:** `run_session_replies.py serve`, which answers one request at a time. It runs every
+  check again for each request. It holds one Rex connection, for questions only.
+
+If one is missing or has ended, the view starts a new process as before. A step that got its
+arguments but gave no answer is never repeated: the text may already be in the agent.
+
 ## Optional live checks
 
 Run these deliberately, with local Rex running and the needed CLIs installed.

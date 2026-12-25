@@ -326,6 +326,12 @@ function M.steps.paste(call, target, original, payload, submit, overlay)
   return "pasted", not submit and M.steps.focus(call, target, overlay)
 end
 
+-- What runs in the pane now.
+function M.steps.process(call, target)
+  return call("com.superlogical.terminal.process",
+    { session_id = target.session_id, block_id = target.block_id, args = vim.empty_dict() })
+end
+
 function M.steps.enter(call, target, original, overlay)
   check_process(call, target, original,
     "Destination process changed after paste; message was not submitted. Inspect the draft before retrying")
@@ -415,17 +421,77 @@ if not ok then return { ok = false, error = tostring(state) } end
 return { ok = true, state = state, focused = focused == true }
 ]]
 
+local function step_command(session)
+  return { "rex", "--timeout", "5s", "do", "-s", session, "-e", STEP_SCRIPT, "--args", "-", "--json" }
+end
+
+local function plugin_root()
+  local source = debug.getinfo(1, "S").source:gsub("^@", "")
+  return assert(source:match("^(.*[/\\])"), "Missing plugin directory") .. "../"
+end
+
+-- Processes started before they are needed, so that Ctrl+Enter does not wait for them to start.
+-- A waiting step has not connected to Rex and does nothing until it gets its arguments; without
+-- them it ends. The checker looks nothing up until it is asked. All end when this Neovim does.
+local ready = { steps = {} }
+
+-- session: the Rex session. steps: how many Rex steps to keep ready. checks: whether to keep an
+-- agent checker ready too. Later calls replace only what was used.
+function M.get_ready(session, steps, checks)
+  ready.plan = { session, steps, checks }
+  while #ready.steps < steps do
+    local ok, process = pcall(vim.system, step_command(session), { stdin = true, text = true })
+    if not ok then break end
+    table.insert(ready.steps, { process = process, session = session })
+  end
+  if not checks or (ready.checker and not ready.checker.closed) then return end
+  local checker = { session = session, chunks = {} }
+  local ok, process = pcall(vim.system, { "python3", plugin_root() .. "integrations/run_session_replies.py", "serve",
+    "--session", session }, { stdin = true, text = true, stdout = function(_, chunk)
+      if not chunk then checker.closed = true; return end
+      checker.chunks[#checker.chunks + 1] = chunk
+      if chunk:sub(-1) == "\n" then checker.answered = true end
+    end }, function() checker.closed = true end)
+  if ok then
+    checker.process = process
+    ready.checker = checker
+  end
+end
+
+function M.step_is_ready(session)
+  local first = ready.steps[1]
+  return first ~= nil and first.session == session and not first.process:is_closing()
+end
+
+-- A view that is still open after a step, such as a failed delivery, may need more.
+local function get_ready_later()
+  if ready.plan and not ready.waiting then
+    ready.waiting = true
+    vim.defer_fn(function() ready.waiting = false; M.get_ready(unpack(ready.plan)) end, 500)
+  end
+end
+
+local function start_step(session, input)
+  while #ready.steps > 0 do
+    local waiting = table.remove(ready.steps, 1)
+    get_ready_later()
+    if waiting.session == session and not waiting.process:is_closing() then
+      waiting.process:write(input) -- It runs only once it has all of this, so nothing is sent twice.
+      waiting.process:write(nil)
+      return waiting.process
+    end
+  end
+  return vim.system(step_command(session), { stdin = input, text = true })
+end
+
 function M.run_step(call, step, target, ...)
   local source = debug.getinfo(1, "S").source:gsub("^@", "")
   local arguments = { { session_id = target.session_id, block_id = target.block_id, window_id = target.window_id,
     separate_tab = target.separate_tab }, ... }
   local count = select("#", ...) + 1
   for index = 1, count do if arguments[index] == nil then arguments[index] = vim.NIL end end
-  local result = vim.system({ "rex", "--timeout", "5s", "do", "-s", target.session_id, "-e", STEP_SCRIPT,
-    "--args", "-", "--json" }, {
-    stdin = vim.json.encode({ core = vim.fn.fnamemodify(source, ":p"), step = step, arguments = arguments, count = count }),
-    text = true, timeout = 15000,
-  }):wait()
+  local result = start_step(target.session_id, vim.json.encode({ core = vim.fn.fnamemodify(source, ":p"), step = step,
+    arguments = arguments, count = count })):wait(40000) -- Above the 5 s limits of all calls in a step together.
   local decoded, answer = pcall(vim.json.decode, result.stdout or "")
   if result.code == 0 and decoded and type(answer) == "table" then
     if answer.ok == true then return answer.state, answer.focused end
@@ -436,7 +502,9 @@ function M.run_step(call, step, target, ...)
     or (result.code ~= 0 and (result.stderr or ""):find('unknown command "do"', 1, true)) then
     return M.steps[step](call, target, ...)
   end
-  error("Rex request failed or timed out; draft kept. " .. (result.stderr or ""), 0)
+  error("Rex request failed or timed out; draft kept. " .. ((step == "paste" or step == "enter")
+    and "The message may already be in the agent, so check its pane before you send again. " or "")
+    .. (result.stderr or ""), 0)
 end
 
 -- One local request per action. Socket inode contains no transcript or handoff payload.
@@ -478,6 +546,31 @@ function M.pi_request(target, pid, request)
   return response
 end
 
+-- Send a request to the checker that is ready. Return nil if there is none, or a function that
+-- waits for the result, which is nil if the checker ended without an answer.
+local function ask_checker(session, arguments)
+  local checker = ready.checker
+  if not checker or checker.closed or checker.session ~= session or (checker.asked and not checker.answered) then
+    return nil
+  end
+  checker.asked, checker.answered, checker.chunks = true, false, {}
+  local chunks = checker.chunks
+  if not pcall(checker.process.write, checker.process, vim.json.encode(arguments) .. "\n") then return nil end
+  return function()
+    vim.wait(20000, function() return checker.chunks ~= chunks or checker.answered or checker.closed end, 5)
+    local status, output = table.concat(chunks):match("^(%d+) (.*)\n$")
+    if status then
+      status = tonumber(status)
+      return { code = status, stdout = status == 0 and output or "", stderr = status ~= 0 and vim.json.decode(output) or "" }
+    end
+    get_ready_later()
+    if checker.closed then return nil end
+    checker.closed = true -- Too slow: never read a late answer as the next one.
+    checker.process:kill(9)
+    return { code = 124 }
+  end
+end
+
 -- Native Codex/Claude/Antigravity/OpenCode adapters read only an explicitly registered or PID-verified transcript.
 -- Start a request. The returned function waits for the response, or raises its error.
 function M.start_agent_request(target, original, request)
@@ -486,8 +579,7 @@ function M.start_agent_request(target, original, request)
   assert(agent, "No supported native transcript adapter")
   assert(request.op == "replies" or request.op == "messages" or request.op == "validate",
     "Unsupported agent annotation request")
-  local source = debug.getinfo(1, "S").source:gsub("^@", "")
-  local root = assert(source:match("^(.*[/\\])"), "Missing plugin directory") .. "../"
+  local root = plugin_root()
   local command = { "python3", root .. "integrations/run_session_replies.py", request.op,
     "--agent", agent, "--pid", tostring(original.pid), "--session", target.session_id, "--block", target.block_id }
   if request.op == "replies" then
@@ -497,10 +589,15 @@ function M.start_agent_request(target, original, request)
     command[#command + 1] = "--conversation"
     command[#command + 1] = request.sessionId
   end
-  -- The adapter bounds each check itself; this covers a busy machine running several of them.
-  local process = vim.system(command, { text = true, timeout = 20000 })
+  -- The adapter bounds each check itself; the limit covers a busy machine running several of them.
+  local wait = ask_checker(target.session_id, vim.list_slice(command, 3))
+  local process = not wait and vim.system(command, { text = true, timeout = 20000 })
   return function()
-    local result = process:wait()
+    local result = wait and wait()
+    if not result then -- The checker ended. It only reads, so ask again.
+      process = process or vim.system(command, { text = true, timeout = 20000 })
+      result = process:wait()
+    end
     assert(result.code ~= 124, "Agent session check timed out; notes kept. Try again.")
     assert(result.code == 0, "Agent session unavailable; notes kept. " .. (result.stderr or result.stdout or ""))
     assert(#(result.stdout or "") <= 12 * 1024 * 1024, "Agent reply response is too large")

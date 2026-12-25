@@ -5,7 +5,8 @@
 ## Unreleased
 
 - Select several bookmarks with `Space` (or `V` and `Space` for a range). `Ctrl+Enter` sends them as one message, and `x` then `x` removes them together. Esc clears the selection.
-- Submitting with `Ctrl+Enter` is about twice as fast. It still checks the pane and the conversation right before the paste, and with Rex 1.0.1 again before Enter, but no longer repeats a check, and one Rex process does what took up to eight.
+- Submitting with `Ctrl+Enter` is much faster: in tests about 12–40 ms instead of 55–670 ms for Codex, Antigravity, OpenCode, and Pi, and 125–190 ms instead of about 500 ms for Claude Code, which waits for `claude agents`. The processes a delivery needs now start when the view opens and end with it. The pane and the conversation are still checked right before the paste, and with Rex 1.0.1 again before Enter.
+- Pi: inserting text with a tab no longer reports an error after the text is already in the editor. Reload Pi when it is safe to get this.
 - The reply list and your messages open about twice as fast for Claude Code, Codex, Antigravity, and OpenCode. Codex and Antigravity no longer wait for `lsof` on macOS. Reload Rex once to get all of it.
 - Moving between the reply list and a reply is faster: the panel draws your replies while you read and only switches to them on a key.
 - The bookmark list opens without starting a Python process.

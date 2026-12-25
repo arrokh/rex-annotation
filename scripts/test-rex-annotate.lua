@@ -1348,6 +1348,50 @@ test("sending a bookmark targets the pane's current agent and conversation", fun
   assert(ok, err)
 end)
 
+test("sending a bookmark to Pi checks its process right before the one send", function()
+  local view = dofile(root .. "annotate_view.lua")
+  local uv, pid = vim.uv, vim.uv.os_getpid()
+  local folder = "/tmp/rex-annotate-pi-" .. uv.getuid()
+  uv.fs_mkdir(folder, 448)
+  local path = folder .. "/" .. pid .. ".sock"
+  local server, events, foreground = uv.new_pipe(false), {}, nil
+  assert(server:bind(path))
+  uv.fs_chmod(path, 384)
+  server:listen(8, function()
+    local client = uv.new_pipe(false)
+    server:accept(client)
+    client:read_start(function(_, chunk)
+      if not chunk then return end
+      local request = vim.json.decode(chunk)
+      events[#events + 1] = request.op == "send" and "send " .. request.sessionId .. " " .. request.text or request.op
+      client:write(vim.json.encode({ ok = true, pid = pid, sessionId = "conversation" }), function() client:close() end)
+    end)
+  end)
+  local pi = { pid = pid, path = "/opt/node", argv0 = "pi" }
+  local old_system = vim.system
+  vim.system = function(command)
+    eq("com.superlogical.terminal.process", command[6])
+    events[#events + 1] = "process"
+    return { wait = function() return { code = 0, stdout = vim.json.encode({ foreground = foreground }) } end }
+  end
+  local ok, err = pcall(function()
+    local target = { session_id = "session:test", block_id = "block:source", process = { foreground = pi } }
+    foreground = pi
+    view.send_bookmark(target, "Check errors.")
+    eq({ "status", "process", "send conversation Check errors." }, events)
+    events, foreground = {}, { pid = pid, path = "/bin/zsh" } -- Pi has left the pane but still runs.
+    assert(not pcall(view.send_bookmark, target, "text"))
+    eq({ "status", "process" }, events)
+    events, foreground, target.process = {}, pi, nil -- The open action could not see the process.
+    view.send_bookmark(target, "text")
+    eq({ "process", "status", "process", "send conversation text" }, events)
+  end)
+  vim.system = old_system
+  server:close()
+  uv.fs_unlink(path)
+  assert(ok, err)
+end)
+
 test("startup passes the pane's folder and last message to the picker, and tab 2 reads the same agent", function()
   local state = vim.fn.tempname()
   local old_data_home, old_system = vim.env.XDG_DATA_HOME, vim.system

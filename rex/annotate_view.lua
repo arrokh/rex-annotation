@@ -1234,7 +1234,11 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   return picker
 end
 
-local function api(method, args)
+local api
+function api(method, args)
+  if method == "com.superlogical.terminal.process" and core.step_is_ready(args.session_id) then
+    return (core.run_step(api, "process", args))
+  end
   local result = vim.system({ "rex", "--timeout", "5s", "api", "call", method, "-" }, {
     stdin = vim.json.encode(args), text = true, timeout = 6000,
   }):wait()
@@ -1265,11 +1269,18 @@ local function launched_agent(target)
   return type(target.process) == "table" and core.identity(target.process) or nil
 end
 
+-- Ask the agent seen at launch without waiting. nil if there is none; the caller then asks as usual.
+local function ask_early(target, agent, op)
+  if not agent or agent.agent == "Pi" then return nil end
+  local ok, answer = pcall(core.start_agent_request, target, agent, { op = op })
+  return ok and answer or nil
+end
+
 -- The messages you typed in the target pane's conversation, for bookmarks tab 2.
 function M.load_messages(target)
   -- Most likely the pane still runs the agent it had, so ask it now and check that meanwhile.
   local guess = launched_agent(target)
-  local started = guess and guess.agent ~= "Pi" and core.start_agent_request(target, guess, { op = "messages" })
+  local started = ask_early(target, guess, "messages")
   local original = detect_agent(target)
   if not original then error("No coding agent is running in this pane", 0) end
   local response
@@ -1304,8 +1315,18 @@ end
 -- reading the agent, so find its process and conversation now; core.send checks both again.
 function M.send_bookmark(target, payload)
   local guess = launched_agent(target) -- As in M.load_messages.
-  local started = guess and guess.agent ~= "Pi" and core.start_agent_request(target, guess, { op = "replies" })
+  local started = ask_early(target, guess, "replies")
+  local early_status
+  if guess and guess.agent == "Pi" then
+    local ok, status = pcall(core.pi_request, target, guess.pid, { op = "status" })
+    early_status = ok and status or nil
+  end
   local original = detect_agent(target)
+  if early_status and core.same_process(guess, original) then
+    -- This was the check right before the send, so core.send need not repeat it.
+    pi_sender(target, original.pid, early_status.sessionId)(payload)
+    return
+  end
   if not original then error("No coding agent is running in this pane; nothing was sent", 0) end
   if original.agent == "Pi" then
     local session_id = core.pi_request(target, original.pid, { op = "status" }).sessionId
@@ -1393,9 +1414,7 @@ function M.start(target)
   local original, request
   if target.mode ~= "bookmarks" then
     original = launched_agent(target)
-    if original and original.agent ~= "Pi" then
-      request = core.start_agent_request(target, original, { op = "replies" })
-    end
+    request = ask_early(target, original, "replies")
   end
   theme.apply()
   if type(target.debug) == "table" then pcall(write_debug, target) end
@@ -1486,6 +1505,15 @@ function M.start(target)
       M.open(snapshot, target, services)
     end
   end)
+  if ok and vim.env.REX_BLOCK then
+    -- After the view is drawn, start what a delivery needs. Pi answers its own checks.
+    vim.defer_fn(function()
+      local agent = original or launched_agent(target)
+      local steps = target.mode == "bookmarks" and 3 or 2
+      core.get_ready(target.session_id, agent and agent.agent == "Pi" and 2 or steps,
+        target.mode == "bookmarks" and not (agent and agent.agent == "Pi") or (agent ~= nil and agent.agent ~= "Pi"))
+    end, 50)
+  end
   if not ok then
     local heading = target.mode == "bookmarks" and "Rex Bookmarks" or "Rex Annotate"
     local error_lines = { heading .. " could not open:" }

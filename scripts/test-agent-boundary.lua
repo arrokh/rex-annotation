@@ -153,7 +153,11 @@ for _, case in ipairs({ { code = 1, stderr = "timeout" }, { code = 124 }, { code
   vim.system = function() return { wait = function() return case end } end
   sent_ok, why = pcall(core.send, call, target, original, "payload", nil, function() end, run)
   vim.system = system
-  assert(not sent_ok and tostring(why):find("draft kept", 1, true) and #events == 0, tostring(why))
+  assert(not sent_ok and tostring(why):find("may already be in the agent", 1, true) and #events == 0, tostring(why))
+  vim.system = function() return { wait = function() return case end } end
+  sent_ok, why = pcall(core.run_step, call, "process", target) -- A question delivers nothing.
+  vim.system = system
+  assert(not sent_ok and not tostring(why):find("may already", 1, true), tostring(why))
 end
 vim.system = function() return { wait = function()
   return { code = 1, stdout = "", stderr = 'Error: unknown command "do" for "rex"' }
@@ -181,3 +185,56 @@ assert(restored == true and #focused == 1)
 _, restored = deliver(atomic_call, function() end, {}, "view") -- Rex refuses: the message still counts as sent.
 assert(restored == false)
 print("PASS a delivery gives focus back once and never fails because of it")
+
+-- Processes that wait since the view opened. The programs here are stand-ins that log every request.
+local uv, folder = vim.uv, vim.fn.tempname()
+vim.fn.mkdir(folder, "p")
+local log = folder .. "/log"
+local function program(name, body)
+  vim.fn.writefile(vim.split("#!/bin/sh\nLOG='" .. log .. "'\n" .. body, "\n"), folder .. "/" .. name)
+  uv.fs_chmod(folder .. "/" .. name, 448)
+end
+local function logged() return uv.fs_stat(log) and vim.fn.readfile(log) or {} end
+program("rex", [[input=$(cat)
+[ -n "$input" ] || exit 2
+echo "$$ step" >> "$LOG"
+echo '{"ok":true,"state":"sent","focused":true}']])
+program("python3", [[case "$2" in serve) ;; *) echo "cold $2" >> "$LOG"; echo '{"sessionId":"cold"}'; exit ;; esac
+while read -r line; do
+  echo "$$ $line" >> "$LOG"
+  case "$line" in
+    *'"die"'*) exit ;;
+    *'"refuse"'*) echo '1 "no binding"' ;;
+    *) echo '0 {"sessionId":"served"}' ;;
+  esac
+done]])
+local old_path, codex = vim.env.PATH, { agent = "Codex", pid = 42 }
+vim.env.PATH = folder .. ":" .. old_path
+local function ask(block)
+  return pcall(core.agent_request, { session_id = "s", block_id = block }, codex, { op = "replies" })
+end
+core.get_ready("s", 2, true)
+vim.wait(200, function() return false end)
+assert(core.step_is_ready("s") and not core.step_is_ready("other") and #logged() == 0, "nothing runs before it is asked")
+for _ = 1, 3 do -- Two were ready; the third starts its own.
+  local state, done = core.run_step(call, "paste", { session_id = "s", block_id = "b" })
+  assert(state == "sent" and done == true)
+end
+local lines = logged()
+assert(#lines == 3 and lines[1] ~= lines[2] and lines[2] ~= lines[3], "each process delivers once: " .. vim.inspect(lines))
+local fine, answer = ask("b")
+assert(fine and answer.sessionId == "served", vim.inspect(answer))
+fine, answer = ask("refuse")
+assert(not fine and tostring(answer):find("no binding", 1, true), vim.inspect(answer))
+local first, second = core.start_agent_request({ session_id = "s", block_id = "b" }, codex, { op = "replies" }),
+  core.start_agent_request({ session_id = "s", block_id = "b" }, codex, { op = "replies" })
+assert(second().sessionId == "cold" and first().sessionId == "served", "one request at a time")
+fine, answer = ask("die") -- It only reads, so a checker that ends is asked again in a new process.
+assert(fine and answer.sessionId == "cold", vim.inspect(answer))
+vim.wait(700, function() return false end) -- The view stays open, so what was used is replaced.
+assert(core.step_is_ready("s"))
+fine, answer = ask("b")
+assert(fine and answer.sessionId == "served", vim.inspect(answer))
+vim.env.PATH = old_path
+vim.fn.delete(folder, "rf")
+print("PASS processes that are ready before a delivery run it once, and a lost one is replaced")

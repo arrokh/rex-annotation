@@ -64,6 +64,8 @@ class Screen:
         environment = dict(os.environ, REX_BENCH_ROOT=str(root), REX_BENCH_MODE=mode, REX_BENCH_STATE=state,
                            XDG_STATE_HOME=state, TERM="xterm-256color",
                            COLORTERM="truecolor")
+        if mode == "bookmarks":
+            environment["XDG_DATA_HOME"] = state  # Never the user's own bookmarks.
         environment.pop("TMUX", None)
         environment.pop("NVIM", None)
         self.started = time.perf_counter()
@@ -132,7 +134,7 @@ def measure(root, part, samples, rows, columns):
 
     with tempfile.TemporaryDirectory(prefix="rex-bench-") as state:
         if part == "bookmarks":
-            environment = dict(os.environ, XDG_STATE_HOME=state)
+            environment = dict(os.environ, XDG_STATE_HOME=state, XDG_DATA_HOME=state)
             for index in range(30):
                 subprocess.run(["python3", str(root / "integrations" / "bookmark_store.py")], check=True,
                                env=environment, stdout=subprocess.DEVNULL, text=True,
