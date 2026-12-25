@@ -37,6 +37,21 @@ node --test integrations/pi/test/*.test.mjs
 git diff --check
 ```
 
+## Measure key speed
+
+```sh
+python3 scripts/bench-interactions.py --save /tmp/before.json     # before your change
+python3 scripts/bench-interactions.py --compare /tmp/before.json  # after it
+```
+
+This presses keys in the real views, in a real Neovim terminal UI, on made-up replies. It takes
+about 45 seconds and needs no Rex or agent. `rich` rows use render-markdown.nvim, `plain` rows use
+the built-in renderer, and `floor` rows are bare Neovim: a key cannot get faster than that. Use
+`--root` to measure another checkout. Compare runs made on an equally busy machine.
+
+The picker draws replies ahead of time (`draw_ahead` in `rex/annotate_view.lua`). A drawn reply
+must look exactly like one drawn when you open it; a test compares both.
+
 ## Optional live checks
 
 Run these deliberately, with local Rex running and the needed CLIs installed.

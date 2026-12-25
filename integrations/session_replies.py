@@ -10,10 +10,10 @@ import os
 import re
 import stat
 import sys
-import tempfile
+import threading
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024
 MAX_TRANSCRIPT_ENTRIES = 5000
@@ -49,7 +49,8 @@ class ReplyTimeout(ReplyError):
 def _require_token(value: Any, label: str, maximum: int = 512) -> str:
     if not isinstance(value, str) or not value or len(value) > maximum:
         raise ReplyError("missing or invalid " + label)
-    if any(unicodedata.category(char) == "Cc" for char in value):
+    # Printable ASCII, such as every message ID, holds none. A long transcript checks thousands.
+    if not (value.isascii() and value.isprintable()) and any(unicodedata.category(char) == "Cc" for char in value):
         raise ReplyError(label + " contains control characters")
     if not value.strip():
         raise ReplyError("missing or invalid " + label)
@@ -190,6 +191,8 @@ def _binding_path(directory: Path, pid: int, start_identity: str) -> Path:
 
 
 def _atomic_write(path: Path, record: Dict[str, Any]) -> None:
+    import tempfile  # Slow to load, and reading never needs it.
+
     directory = path.parent
     fd, temporary_name = tempfile.mkstemp(prefix=".binding-", dir=str(directory))
     temporary = Path(temporary_name)
@@ -1455,6 +1458,19 @@ def _parse_transcript(agent: str, transcript_path: str, conversation_id: str,
     return _read_transcript(agent, transcript_path, conversation_id, scope, include_prompts)[0]
 
 
+# Reads that main() started while it still checks which conversation the pane shows.
+_started_reads: Dict[Tuple[str, str, str], Callable[[], Any]] = {}
+
+
+def _check_transcript(agent: str, transcript_path: str, conversation_id: str) -> None:
+    """Prove that the transcript holds this conversation. A read already under way proves it too."""
+    started = _started_reads.get((agent, transcript_path, conversation_id))
+    if started:
+        started()
+    else:
+        _parse_transcript(agent, transcript_path, conversation_id, scope="check")
+
+
 def read_conversation(agent: str, transcript_path: str, conversation_id: str, include_prompts: bool = False):
     """Return (replies, typed messages, last message position) for the reply list."""
     return _read_conversation(agent, transcript_path, conversation_id, "replies", include_prompts)[:3]
@@ -1628,8 +1644,7 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
                 raise
         else:
             if Path(existing_record["transcript_path"]).is_file():
-                _parse_transcript("codex", existing_record["transcript_path"], existing_record["conversation_id"],
-                                  scope="check")
+                _check_transcript("codex", existing_record["transcript_path"], existing_record["conversation_id"])
                 return existing_path, existing_record
         daemon_transcripts = native_scope._open_codex_daemon_rollouts(foreground_cwd)
         if not daemon_transcripts:
@@ -1652,7 +1667,7 @@ def _recover_codex_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[
         conversation_id = str(uuid.UUID(match.group(4)))
     except ValueError:
         raise ReplyError("foreground Codex rollout has an invalid thread id")
-    _parse_transcript("codex", str(transcript), conversation_id, scope="check")
+    _check_transcript("codex", str(transcript), conversation_id)
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Codex session changed during transcript recovery")
@@ -1706,7 +1721,7 @@ def _recover_agy_binding(pid: int, rex_session: str, rex_block: str) -> Tuple[Pa
     if not transcript_str:
         raise ReplyError("no Antigravity transcript is open by the foreground PID; start a turn and retry")
     transcript = Path(transcript_str).resolve(strict=True)
-    _parse_transcript("agy", str(transcript), conversation_id, scope="check")
+    _check_transcript("agy", str(transcript), conversation_id)
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground Antigravity process changed during transcript recovery")
@@ -1730,6 +1745,8 @@ def _recover_opencode_binding(pid: int, rex_session: str, rex_block: str) -> Tup
     """Bind the active OpenCode session open by this pane's exact foreground opencode PID."""
     import native_scope
 
+    ask_title = native_scope._run_rex_title
+    pane_title = in_background(lambda: ask_title(rex_session, rex_block))
     process = native_scope._run_rex_process(rex_session, rex_block)
     if native_scope._recognized_agent(process) != "opencode" or native_scope._foreground_pid(process) != pid:
         raise ReplyError("Rex foreground OpenCode process changed; refusing transcript recovery")
@@ -1740,16 +1757,19 @@ def _recover_opencode_binding(pid: int, rex_session: str, rex_block: str) -> Tup
 
     foreground = process.get("foreground") if isinstance(process.get("foreground"), dict) else {}
     foreground_cwd = foreground.get("cwd") if isinstance(foreground.get("cwd"), str) else None
-    conversation_id, db_path = native_scope._resolve_opencode_session(pid, rex_session, rex_block, foreground_cwd)
+    conversation_id, db_path = native_scope._resolve_opencode_session(pid, rex_session, rex_block, foreground_cwd,
+                                                                      pane_title)
     db_resolved = Path(db_path).resolve(strict=True)
-    _parse_transcript("opencode", str(db_resolved), conversation_id)
+    _check_transcript("opencode", str(db_resolved), conversation_id)
 
     if _process_start_identity(pid) != start_identity:
         raise ReplyError("foreground OpenCode process changed during transcript recovery")
+    ask_process = native_scope._run_rex_process
+    pane_process = in_background(lambda: ask_process(rex_session, rex_block))
     rechecked_id, rechecked_db = native_scope._resolve_opencode_session(pid, rex_session, rex_block, foreground_cwd)
     if rechecked_id != conversation_id or Path(rechecked_db).resolve(strict=True) != db_resolved:
         raise ReplyError("foreground OpenCode session changed during transcript recovery")
-    process = native_scope._run_rex_process(rex_session, rex_block)
+    process = pane_process()
     if native_scope._recognized_agent(process) != "opencode" or native_scope._foreground_pid(process) != pid:
         raise ReplyError("Rex foreground OpenCode process changed during transcript recovery")
 
@@ -1761,11 +1781,33 @@ def _recover_opencode_binding(pid: int, rex_session: str, rex_block: str) -> Tup
     return current_path, current
 
 
-def _claude_background_binding(pid: int, rex_session: str, rex_block: str) -> Optional[Dict[str, Any]]:
+def _list_claude_sessions(pid: int, claude_pid: Optional[int] = None):
+    """Ask the pane's Claude for its running sessions, and do not wait for the answer.
+
+    Return (executable, finish), or None. `claude_pid` is the Claude process that CUX runs.
+    """
+    import claude_background
+    import native_scope
+
+    try:
+        path = native_scope._process_info(pid).path
+        if native_scope._clean_executable_name(path) == "cux" and claude_pid:
+            path = native_scope._process_info(claude_pid).path
+    except (ReplyError, OSError):
+        return None
+    if native_scope._agent_path(path) != "claude":
+        return None
+    ask = claude_background._running_sessions
+    return path, in_background(lambda: ask(path))
+
+
+def _claude_background_binding(pid: int, rex_session: str, rex_block: str,
+                               listing: Optional[Tuple[str, Callable[[], Any]]] = None) -> Optional[Dict[str, Any]]:
     """Bind the pane to the Claude background session it shows, or return None.
 
     The record is never written: Claude's hooks for that session run in its daemon,
     outside this pane, so every read and validation looks the session up again.
+    `listing` is a _list_claude_sessions() request already under way.
     """
     import claude_background
     import native_scope
@@ -1775,13 +1817,18 @@ def _claude_background_binding(pid: int, rex_session: str, rex_block: str) -> Op
     except (ReplyError, OSError):
         return None
     start_identity = _process_start_identity(pid)
+    pane_title = None
     try:
         if native_scope._clean_executable_name(info.path) == "cux":
             # CUX owns the pane and its title; the Claude process it runs lists the sessions.
+            # Finding that process takes a while, so ask Rex for the title meanwhile.
+            ask_title = claude_background._pane_title
+            pane_title = in_background(lambda: ask_title(rex_session, rex_block))
             info = native_scope.cux_claude_child(pid)
         if info is None or native_scope._agent_path(info.path) != "claude":
             return None
-        shown = claude_background.shown_session(pid, info.path, rex_session, rex_block, info.pid)
+        shown = claude_background.shown_session(pid, info.path, rex_session, rex_block, info.pid,
+                                                pane_title, listing[1] if listing and listing[0] == info.path else None)
     except ReplyTimeout:
         # The pane's own session may be an old one, so do not fall back to it.
         raise ReplyTimeout("could not check in time which Claude session this pane shows; close this view and try again")
@@ -1803,11 +1850,11 @@ def _claude_background_binding(pid: int, rex_session: str, rex_block: str) -> Op
 
 
 def _current_or_recover_binding(pid: int, agent: str, rex_session: str, rex_block: str,
-                                allow_refresh: bool = False) -> Tuple[Optional[Path], Dict[str, Any]]:
+                                allow_refresh: bool = False, listing=None) -> Tuple[Optional[Path], Dict[str, Any]]:
     if agent == "opencode":
         return _recover_opencode_binding(pid, rex_session, rex_block)
     if agent == "claude":
-        background = _claude_background_binding(pid, rex_session, rex_block)
+        background = _claude_background_binding(pid, rex_session, rex_block, listing)
         if background is not None:
             return None, background
         return _current_binding(pid, agent, rex_session, rex_block)
@@ -1842,9 +1889,10 @@ def _current_or_recover_binding(pid: int, agent: str, rex_session: str, rex_bloc
     return _recover_codex_binding(pid, rex_session, rex_block)
 
 
-def _ensure_binding_unchanged(path: Optional[Path], pid: int, record: Dict[str, Any]) -> None:
+def _ensure_binding_unchanged(path: Optional[Path], pid: int, record: Dict[str, Any], current=None) -> None:
+    """`current` returns the result of a _claude_background_binding() check already under way."""
     if path is None:
-        current = _claude_background_binding(pid, record["rex_session"], record["rex_block"])
+        current = current() if current else _claude_background_binding(pid, record["rex_session"], record["rex_block"])
         if current is None or any(current.get(key) != record.get(key) for key in
                                   ("process_start", "conversation_id", "transcript_path", "background_pid")):
             raise ReplyError("Claude background session changed during validation")
@@ -1858,14 +1906,24 @@ def _ensure_binding_unchanged(path: Optional[Path], pid: int, record: Dict[str, 
         raise ReplyError("active session changed during validation")
 
 
+def _check_background_again(path: Optional[Path], pid: int, record: Dict[str, Any]) -> Optional[Callable[[], Any]]:
+    """Start the last check of a Claude background session, which takes longer than reading it."""
+    if path is not None:
+        return None
+    check = _claude_background_binding
+    listing = _list_claude_sessions(pid)
+    return in_background(lambda: check(pid, record["rex_session"], record["rex_block"], listing))
+
+
 def _verified_binding(
     agent: str,
     pid: int,
     rex_session: str,
     rex_block: str,
     conversation_id: Optional[str] = None,
+    listing=None,
 ) -> Dict[str, Any]:
-    background = _claude_background_binding(pid, rex_session, rex_block) if agent == "claude" else None
+    background = _claude_background_binding(pid, rex_session, rex_block, listing) if agent == "claude" else None
     if background is not None:
         path, record = None, background
     else:
@@ -1874,8 +1932,9 @@ def _verified_binding(
         raise ReplyError("bound conversation id changed")
     # Reading and validating the exact source is part of validation: an old binding
     # cannot survive transcript replacement, truncation, or a different native session.
-    _parse_transcript(agent, record["transcript_path"], record["conversation_id"], scope="check")
-    _ensure_binding_unchanged(path, pid, record)
+    current = _check_background_again(path, pid, record)
+    _check_transcript(agent, record["transcript_path"], record["conversation_id"])
+    _ensure_binding_unchanged(path, pid, record, current)
     return record
 
 
@@ -1980,6 +2039,47 @@ def _env_token(name: str) -> str:
     return _require_token(os.environ.get(name), name)
 
 
+def in_background(work: Callable[[], Any]) -> Callable[[], Any]:
+    """Start work() in a thread. The returned function waits for its result, or raises its error."""
+    outcome: Dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["result"] = work()
+        except BaseException as error:
+            outcome["error"] = error
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+
+    def finish() -> Any:
+        thread.join()
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["result"]
+
+    return finish
+
+
+def _read_ahead(agent: str, pid: int, rex_session: str, rex_block: str, scope: str, include_prompts: bool):
+    """Start what the pane's last known binding says is needed, while the slower checks run.
+
+    The checks run as usual, and use a result only if they name the same conversation.
+    Return a _list_claude_sessions() request, or None.
+    """
+    try:
+        record = _current_binding(pid, agent, rex_session, rex_block)[1]
+        path, conversation = record["transcript_path"], record["conversation_id"]
+        readable = Path(path).exists()
+    except (ReplyError, OSError, ValueError, TypeError):
+        return None  # The checks report it.
+    listing = _list_claude_sessions(pid, record.get("native_child_pid")) if agent == "claude" else None
+    if readable:
+        _started_reads[(agent, path, conversation)] = in_background(
+            lambda: _read_conversation(agent, path, conversation, scope, include_prompts=include_prompts))
+    return listing
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read oldest-first Rex assistant replies from an exact Codex, Claude, Antigravity, or OpenCode session.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2011,6 +2111,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = _parser().parse_args(argv)
+    _started_reads.clear()
     try:
         if args.command == "register":
             record = register_binding(
@@ -2034,28 +2135,38 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps({"unregistered": removed}, separators=(",", ":")))
             return 0
         if args.command == "validate":
-            _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block)
+            listing = _read_ahead(args.agent, args.pid, args.rex_session, args.rex_block, "check", False)
+            if args.agent != "claude":  # _verified_binding() makes the same check for Claude.
+                _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block)
             record = _verified_binding(
                 args.agent,
                 args.pid,
                 args.rex_session,
                 args.rex_block,
                 args.conversation_id,
+                listing,
             )
             print(json.dumps({"valid": True, "sessionId": record["conversation_id"]}, separators=(",", ":")))
             return 0
-        binding_path, record = _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block, allow_refresh=True)
+        include_prompts = getattr(args, "include_prompts", False)
+        listing = _read_ahead(args.agent, args.pid, args.rex_session, args.rex_block, args.command, include_prompts)
+        binding_path, record = _current_or_recover_binding(args.pid, args.agent, args.rex_session, args.rex_block,
+                                                           allow_refresh=True, listing=listing)
+        current = _check_background_again(binding_path, args.pid, record)
+        started = _started_reads.get((args.agent, record["transcript_path"], record["conversation_id"]))
         if record.get("pending") is True and not Path(record["transcript_path"]).exists():
             replies, messages, last, older = [], [], None, False  # New native sessions may not persist their file until the first turn.
+        elif started:
+            replies, messages, last, older = started()
         else:
             replies, messages, last, older = _read_conversation(
                 args.agent,
                 record["transcript_path"],
                 record["conversation_id"],
                 args.command,
-                include_prompts=getattr(args, "include_prompts", False),
+                include_prompts=include_prompts,
             )
-        _ensure_binding_unchanged(binding_path, args.pid, record)
+        _ensure_binding_unchanged(binding_path, args.pid, record, current)
         if args.command == "messages":
             kept, truncated = cap_messages(messages)
             payload = {"sessionId": record["conversation_id"], "messages": kept, "truncated": truncated or older}

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from collections import namedtuple
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from session_replies import ReplyError, ReplyTimeout, _require_token
 
@@ -121,6 +121,48 @@ def _process_info(pid: int) -> ProcessInfo:
     raise ReplyError("process ancestry is unsupported on this platform")
 
 
+def _darwin_open_files(pid: int) -> Optional[List[str]]:
+    """Return the paths of the process's open files, or None when libproc cannot tell.
+
+    This is where lsof gets them too, but starting lsof takes about 40 ms.
+    """
+    if sys.platform != "darwin":
+        return None
+    path_offset, info_size = 176, 1200  # struct vnode_fdinfowithpath in sys/proc_info.h; the path ends it.
+    try:
+        library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        arguments = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        library.proc_pidinfo.argtypes = arguments
+        library.proc_pidinfo.restype = ctypes.c_int
+        library.proc_pidfdinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        library.proc_pidfdinfo.restype = ctypes.c_int
+        room = library.proc_pidinfo(pid, 1, 0, None, 0)  # PROC_PIDLISTFDS: how many bytes the list may need.
+        while 0 < room <= 8 * 65536:
+            listed = (ctypes.c_uint32 * (room // 4))()  # Pairs of descriptor and type.
+            used = library.proc_pidinfo(pid, 1, 0, listed, room)
+            if used <= 0:
+                return None
+            if used < room:
+                break
+            room *= 2  # It was full, so it may be cut.
+        else:
+            return None
+        names = []
+        info = ctypes.create_string_buffer(info_size)
+        for index in range(0, used // 4, 2):
+            if listed[index + 1] != 1:  # PROX_FDTYPE_VNODE
+                continue
+            ctypes.set_errno(0)
+            size = library.proc_pidfdinfo(pid, listed[index], 2, info, info_size)  # PROC_PIDFDVNODEPATHINFO
+            if size == info_size:
+                names.append(os.fsdecode(info.raw[path_offset:].split(b"\0", 1)[0]))
+            elif ctypes.get_errno() not in (errno.EBADF, errno.ENOENT):  # Closed or deleted meanwhile.
+                return None
+        return names
+    except (OSError, AttributeError):
+        return None
+
+
 def _open_codex_rollouts(pid: int):
     """Return only canonical rollout files open by this exact Codex process."""
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
@@ -130,6 +172,7 @@ def _open_codex_rollouts(pid: int):
         raise ReplyError("foreground process is not Codex")
     start_identity = process.start_identity
     names = []
+    listed = _darwin_open_files(pid)
 
     if sys.platform.startswith("linux"):
         directory = "/proc/{}/fd".format(pid)
@@ -146,6 +189,8 @@ def _open_codex_rollouts(pid: int):
                 continue  # The descriptor closed during enumeration.
             except OSError as error:
                 raise ReplyError("cannot inspect foreground Codex files: {}".format(error))
+    elif listed is not None:
+        names.extend(listed)
     elif sys.platform == "darwin":
         lsof = "/usr/sbin/lsof"
         try:
@@ -379,6 +424,9 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
         raise ReplyError("foreground process is not Antigravity")
     start_identity = process.start_identity
     names = []
+    listed = _darwin_open_files(pid)
+    if listed is not None and not any("/antigravity" in name for name in listed):
+        listed = None  # lsof also lists folders and mapped files; let it have the last word.
 
     if sys.platform.startswith("linux"):
         directory = "/proc/{}/fd".format(pid)
@@ -395,6 +443,8 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
                 continue
             except OSError as error:
                 raise ReplyError("cannot inspect foreground Antigravity files: {}".format(error))
+    elif listed is not None:
+        names.extend(listed)
     elif sys.platform == "darwin":
         lsof = "/usr/sbin/lsof"
         try:
@@ -708,14 +758,18 @@ def _opencode_db_sessions(db_path: str, *, title: Optional[str] = None, cwd: Opt
         conn.close()
 
 
-def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foreground_cwd: Optional[str]):
-    """Resolve the active OpenCode session for this exact foreground PID, failing closed on ambiguity."""
+def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foreground_cwd: Optional[str],
+                              pane_title: Optional[Callable[[], Dict[str, Any]]] = None):
+    """Resolve the active OpenCode session for this exact foreground PID, failing closed on ambiguity.
+
+    `pane_title` returns the result of a title request already under way.
+    """
     db_path = _opencode_db_path()
     if not db_path:
         raise ReplyError("no OpenCode database found; start an OpenCode session and retry")
 
     try:
-        title_info = _run_rex_title(rex_session, rex_block)
+        title_info = pane_title() if pane_title else _run_rex_title(rex_session, rex_block)
     except ReplyError:
         title_info = {}
     active_title = _opencode_title_text(title_info, pid)

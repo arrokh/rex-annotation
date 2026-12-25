@@ -158,6 +158,7 @@ function M.apply(buf, lines)
 end
 
 local rich_state = { checked = false, plugin = nil }
+local inline_highlights_set = false
 
 local function load_render_markdown(opts)
   if opts == false or (type(opts) == "table" and opts.enabled == false) then
@@ -245,13 +246,15 @@ function M.apply_rich(buf, lines, opts)
   -- This overlay owns its Neovim process. Keep inline Markdown visible: the
   -- stock highlights query conceals link destinations, but soft wrapping still
   -- reserves screen rows for their bytes. Block/table rendering stays enabled.
-  vim.treesitter.query.set("markdown_inline", "highlights", [[
+  -- Setting it again would only discard the parsed query.
+  if not inline_highlights_set then vim.treesitter.query.set("markdown_inline", "highlights", [[
     (link_text) @markup.link.label
     (link_destination) @markup.link.url
     (code_span) @markup.raw
     (emphasis) @markup.italic
     (strong_emphasis) @markup.strong
-  ]])
+  ]]) end
+  inline_highlights_set = true
   local ts_ok = pcall(vim.treesitter.start, buf, "markdown")
   if not ts_ok then
     M.apply(buf, lines)
@@ -261,6 +264,82 @@ function M.apply_rich(buf, lines, opts)
     pcall(rm.render, { buf = buf, event = "BufWinEnter" })
   end
   return true
+end
+
+-- Window options render-markdown.nvim sets while it draws. They belong to the window, so a
+-- buffer drawn elsewhere needs them again in the window that shows it.
+local function rendered_options(win, opts)
+  local names = { conceallevel = true, concealcursor = true }
+  if type(opts) == "table" and type(opts.win_options) == "table" then
+    for name in pairs(opts.win_options) do names[name] = true end
+  end
+  local result = {}
+  for name in pairs(names) do
+    result[name] = vim.api.nvim_get_option_value(name, { scope = "local", win = win })
+  end
+  return result
+end
+
+-- The options to reuse, or nil if the plugin has not drawn in this window yet.
+function M.drawn_options(win, opts)
+  local options = rendered_options(win, opts)
+  return options.conceallevel > 0 and options or nil
+end
+
+-- Parse the rest of the reply in short background steps, so the first jump far down does not
+-- wait for it. Neovim stops by itself if the buffer goes away.
+function M.parse_ahead(buf)
+  if not vim.api.nvim_buf_is_valid(buf) or not vim.treesitter.highlighter.active[buf] then return end
+  local ok, parser = pcall(vim.treesitter.get_parser, buf, "markdown")
+  if ok and parser then pcall(parser.parse, parser, true, function() end) end
+end
+
+-- Draw buf before a window shows it, as apply_rich() would in a window of this size.
+-- style(win) sets the options that change the layout. on_done(options) gets the window
+-- options to reuse ({} for the built-in renderer), or nil if the buffer is not ready.
+function M.prepare(buf, lines, opts, size, style, on_done)
+  local win = vim.api.nvim_open_win(buf, false, { relative = "editor", row = 0, col = 0,
+    width = size.width, height = size.height, hide = true, noautocmd = true })
+  style(win)
+  if not opts or not load_render_markdown(opts) then
+    -- Cell widths depend on the 'wrap' of the current window: the list for a preview.
+    if size.from_list then vim.wo[win].wrap = false end
+    vim.api.nvim_win_call(win, function() M.apply(buf, lines) end)
+    vim.api.nvim_win_close(win, true)
+    on_done({})
+    return
+  end
+  vim.wo[win].conceallevel = 0
+  local rich = M.apply_rich(buf, lines, opts)
+  -- The plugin draws in a scheduled callback; this one runs right after it.
+  vim.schedule(function()
+    local options
+    if vim.api.nvim_win_is_valid(win) then
+      options = rich and M.drawn_options(win, opts) or nil
+      vim.api.nvim_win_close(win, true)
+    end
+    on_done(options)
+  end)
+end
+
+-- Load the plugin, its parsers, and their queries with a small sample. The first reply then
+-- needs no loading.
+function M.warm_up(opts)
+  if not opts or not load_render_markdown(opts) then return end
+  local lines = { "# a", "- [b](c) `d`", "> e", "| f | g |", "| --- | --- |", "| 1 | 2 |", "```lua", "local h = 1", "```" }
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  M.prepare(buf, lines, opts, { width = 40, height = 10 }, function() end, function()
+    if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
+  end)
+end
+
+-- Show the raw text of the cursor line again, for a prepared buffer that is now current.
+function M.refresh_rich(buf, opts)
+  local rm = load_render_markdown(opts)
+  if rm and type(rm.render) == "function" then
+    pcall(rm.render, { buf = buf, event = "BufWinEnter", force = false })
+  end
 end
 
 function M.headings(lines)

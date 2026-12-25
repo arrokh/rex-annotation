@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import stat
 import sys
-import tempfile
 import uuid
 
 SCHEMA_VERSION = 1
@@ -174,6 +173,8 @@ def _write(path, bookmarks):
     encoded = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     if len(encoded) > MAX_STORE_BYTES:
         raise BookmarkError("bookmark file would be too large")
+    import tempfile  # Slow to load, and listing never needs it.
+
     descriptor, temporary_name = tempfile.mkstemp(prefix=".bookmarks-", dir=str(path.parent))
     temporary = Path(temporary_name)
     try:
@@ -257,23 +258,23 @@ def update_bookmark(identifier, title, body, expected_revision):
         raise BookmarkError("Bookmark no longer exists")
 
 
-def delete_bookmark(identifier, expected_revision):
-    if type(expected_revision) is not int or expected_revision < 1:
-        raise BookmarkError("bookmark version is required for a deletion")
-    identifier = _bookmark_id(identifier)
+def delete_bookmarks(items):
+    """Delete [(identifier, expected_revision)], or nothing if any of them cannot be deleted."""
+    wanted = {}
+    for identifier, expected_revision in items:
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise BookmarkError("bookmark version is required for a deletion")
+        wanted[_bookmark_id(identifier)] = expected_revision
+    if not wanted:
+        raise BookmarkError("no bookmark was selected for deletion")
     with _locked_store() as path:
         bookmarks = _load(path)["bookmarks"]
-        remaining = []
-        found = False
-        for bookmark in bookmarks:
-            if bookmark["id"] != identifier:
-                remaining.append(bookmark)
-                continue
-            found = True
-            if bookmark["revision"] != expected_revision:
-                raise BookmarkError("Bookmark changed in another panel; reopen it before deleting")
-        if not found:
+        found = [bookmark for bookmark in bookmarks if bookmark["id"] in wanted]
+        if len(found) != len(wanted):
             raise BookmarkError("Bookmark no longer exists")
+        if any(bookmark["revision"] != wanted[bookmark["id"]] for bookmark in found):
+            raise BookmarkError("Bookmark changed in another panel; reopen it before deleting")
+        remaining = [bookmark for bookmark in bookmarks if bookmark["id"] not in wanted]
         _write(path, remaining)
         return {"bookmarks": _ordered(remaining), "deleted": True}
 
@@ -290,7 +291,12 @@ def handle(request):
         return update_bookmark(request.get("id"), request.get("title"), request.get("body"),
                                request.get("expected_revision"))
     if operation == "delete":
-        return delete_bookmark(request.get("id"), request.get("expected_revision"))
+        return delete_bookmarks([(request.get("id"), request.get("expected_revision"))])
+    if operation == "delete_many":
+        items = request.get("items")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise BookmarkError("bookmark deletion needs a list of items")
+        return delete_bookmarks([(item.get("id"), item.get("expected_revision")) for item in items])
     raise BookmarkError("unsupported bookmark operation")
 
 

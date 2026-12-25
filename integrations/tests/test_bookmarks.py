@@ -67,6 +67,19 @@ class BookmarkStoreTests(unittest.TestCase):
         self.assertEqual([], json.loads(deleted)["bookmarks"])
         self.assertEqual([], json.loads(self.request({"op": "list"}).stdout)["bookmarks"])
 
+    def test_several_bookmarks_are_deleted_together_or_not_at_all(self):
+        first, second, third = (json.loads(self.request({
+            "op": "create", "title": title, "body": "Body"}).stdout)["bookmark"] for title in ("One", "Two", "Three"))
+        def item(bookmark, revision=1):
+            return {"id": bookmark["id"], "expected_revision": revision}
+        missing = {"id": "55555555-5555-4555-8555-555555555555", "expected_revision": 1}
+        for items in ([item(first), item(second, 2)], [item(first), missing], [item(first), {}], [], None, ["x"]):
+            with self.subTest(items=items), self.assertRaises(subprocess.CalledProcessError):
+                self.request({"op": "delete_many", "items": items})
+            self.assertEqual(3, len(json.loads(self.request({"op": "list"}).stdout)["bookmarks"]))
+        left = json.loads(self.request({"op": "delete_many", "items": [item(first), item(third)]}).stdout)["bookmarks"]
+        self.assertEqual([second], left)
+
     def test_concurrent_agent_processes_keep_each_created_bookmark(self):
         processes = []
         for index in range(8):

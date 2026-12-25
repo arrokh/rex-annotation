@@ -99,9 +99,10 @@ local function default_title(text)
 end
 
 -- Row 1 of both lists holds the keyboard hints; see show().
-local bookmark_hints = { "j/k move", "Enter view", "Ctrl+Enter send", "a add", "e edit", "xx remove",
+local bookmark_hints = { "j/k move", "Space select", "Enter view", "Ctrl+Enter send", "a add", "e edit", "xx remove",
   "2 messages", "/ search", "q/Esc close" }
 local message_hints = { "j/k move", "Enter save as bookmark", "1 bookmark", "/ search", "q/Esc close" }
+local mark_namespace = vim.api.nvim_create_namespace("rex-bookmarks-selected")
 local message_columns = { { width = 6, align = "right" } }
 
 local function age_label(timestamp)
@@ -174,9 +175,16 @@ function M.open(target, store, services)
   local panel = { buffer = buffer }
   local state = { tab = "bookmarks", message_row = 3 }
   local source, message_list = nil, {}
+  local marked = {} -- Selected bookmarks by ID, so a refresh or another tab keeps them.
+
+  -- The selected bookmarks, from the top of the list to the bottom.
+  local function selection()
+    return vim.tbl_filter(function(bookmark) return marked[bookmark.id] end, bookmarks)
+  end
 
   local function show(lines, columns, hints)
     table_view.clear_hints(buffer)
+    vim.api.nvim_buf_clear_namespace(buffer, mark_namespace, 0, -1)
     vim.bo[buffer].modifiable = true
     vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
     vim.bo[buffer].modifiable = false
@@ -186,11 +194,25 @@ function M.open(target, store, services)
     if hints then table_view.set_hints(buffer, win, hints) end
   end
 
+  local function draw_selection()
+    vim.api.nvim_buf_clear_namespace(buffer, mark_namespace, 0, -1)
+    for row, bookmark in pairs(rows) do
+      if marked[bookmark.id] then
+        vim.api.nvim_buf_set_extmark(buffer, mark_namespace, row - 1, 0,
+          { line_hl_group = "Visual", virt_text = { { "●", "RexHintKey" } }, virt_text_pos = "overlay" })
+      end
+    end
+    local count = #selection()
+    vim.wo[win].statusline = " Rex Bookmarks · " .. #bookmarks .. (#bookmarks == 1 and " item" or " items")
+      .. (count > 0 and " · " .. count .. " selected" or "") .. " · %l/%L "
+  end
+
   local function show_bookmarks()
     local columns = bookmark_columns(bookmarks, vim.api.nvim_win_get_width(win))
     local lines
     lines, rows = bookmark_rows(bookmarks, columns)
     show(lines, columns, bookmark_hints)
+    draw_selection()
     return lines
   end
 
@@ -242,9 +264,11 @@ function M.open(target, store, services)
     end
     bookmarks = store.list()
     assert(type(bookmarks) == "table", "Bookmark store returned an invalid list")
+    local kept = {}
+    for _, bookmark in ipairs(bookmarks) do kept[bookmark.id] = marked[bookmark.id] end
+    marked = kept -- Another panel may have removed some.
     local lines = show_bookmarks()
     vim.wo[win].winbar = "Bookmark"
-    vim.wo[win].statusline = " Rex Bookmarks · " .. #bookmarks .. (#bookmarks == 1 and " item" or " items") .. " · %l/%L "
     local row = 3
     if selected_id then
       for index, bookmark in ipairs(bookmarks) do
@@ -261,14 +285,14 @@ function M.open(target, store, services)
     end
   end
 
-  -- Paste a bookmark into the agent this panel was opened from, and submit it.
-  local function send(bookmark)
+  -- Paste bookmark text into the agent this panel was opened from, and submit it.
+  local function send(text)
     vim.wo[win].statusline = " Rex Bookmarks · sending… "
     vim.cmd.redraw()
     state.busy = true
     local ok, err = pcall(function()
       assert(services.send, "Send is unavailable; copy the bookmark instead")
-      services.send(bookmark.body)
+      services.send(text)
     end)
     state.busy = false
     if ok then
@@ -365,7 +389,7 @@ function M.open(target, store, services)
     mapping(detail, "n", "q", back)
     mapping(detail, "n", "<Esc>", back)
     mapping(detail, "n", "e", guarded(function() edit(bookmark, show_detail, close_detail) end))
-    mapping(detail, "n", "<C-CR>", guarded(function() send(bookmark) end))
+    mapping(detail, "n", "<C-CR>", guarded(function() send(bookmark.body) end))
     mapping(detail, "n", "y", guarded(function()
       assert(target.clipboard ~= false and services.copy, "Clipboard copy is unavailable on this client")
       services.copy(bookmark.body)
@@ -392,12 +416,48 @@ function M.open(target, store, services)
     assert(bookmark, "Select a bookmark first")
     panel.detail = view(bookmark)
   end))
-  mapping(buffer, "n", "<C-CR>", guarded(function()
-    assert(state.tab == "bookmarks", "Press Enter to save this message as a bookmark before you send it")
+  -- What a list action works on: the selected bookmarks, or else the one under the cursor.
+  local function targets()
+    local selected = selection()
+    if #selected > 0 then return selected end
     local bookmark = rows[vim.api.nvim_win_get_cursor(win)[1]]
     assert(bookmark, "Select a bookmark first")
-    send(bookmark)
-  end))
+    return { bookmark }
+  end
+  local function send_targets()
+    assert(state.tab == "bookmarks", "Press Enter to save this message as a bookmark before you send it")
+    local texts = vim.tbl_map(function(bookmark) return bookmark.body end, targets())
+    send(table.concat(texts, "\n\n")) -- One message, in list order.
+  end
+  local function toggle()
+    only_bookmarks()
+    local row = vim.api.nvim_win_get_cursor(win)[1]
+    local bookmark = assert(rows[row], "Select a bookmark first")
+    marked[bookmark.id] = not marked[bookmark.id] or nil
+    draw_selection()
+    if rows[row + 1] then vim.api.nvim_win_set_cursor(win, { row + 1, 0 }) end
+  end
+  -- Leave visual mode and select its rows. toggles: unselect them if all were selected already.
+  local function select_range(toggles)
+    local first, last = vim.fn.line("v"), vim.fn.line(".")
+    vim.cmd.normal({ bang = true, args = { vim.keycode("<Esc>") } })
+    only_bookmarks()
+    local range, all = {}, true
+    for row = math.min(first, last), math.max(first, last) do
+      local bookmark = rows[row]
+      if bookmark then
+        range[#range + 1] = bookmark
+        all = all and marked[bookmark.id] == true
+      end
+    end
+    assert(#range > 0, "Select a bookmark first")
+    for _, bookmark in ipairs(range) do marked[bookmark.id] = not (toggles and all) or nil end
+    draw_selection()
+  end
+  mapping(buffer, "n", "<Space>", guarded(toggle))
+  mapping(buffer, "x", "<Space>", guarded(function() select_range(true) end))
+  mapping(buffer, "n", "<C-CR>", guarded(send_targets))
+  mapping(buffer, "x", "<C-CR>", guarded(function() select_range(); send_targets() end))
   mapping(buffer, "n", "1", guarded(function()
     state.tab = "bookmarks"
     render()
@@ -436,28 +496,88 @@ function M.open(target, store, services)
     assert(bookmark, "Select a bookmark first")
     edit(bookmark)
   end))
-  mapping(buffer, "n", "x", guarded(function()
+  local function remove_targets()
     only_bookmarks()
-    local bookmark = rows[vim.api.nvim_win_get_cursor(win)[1]]
-    assert(bookmark, "Select a bookmark first")
+    local chosen = targets()
     vim.cmd.redraw()
-    vim.api.nvim_echo({ { "Remove bookmark [" .. bookmark.title .. "]? x confirm · q/Esc cancel", "Question" } }, false, {})
+    local what = #chosen == 1 and "bookmark [" .. chosen[1].title .. "]" or #chosen .. " selected bookmarks"
+    vim.api.nvim_echo({ { "Remove " .. what .. "? x confirm · q/Esc cancel", "Question" } }, false, {})
     local key = vim.fn.getcharstr()
     vim.api.nvim_echo({}, false, {})
     if key ~= "x" then return end
-    store.delete(bookmark.id, bookmark.revision)
+    if #chosen == 1 then
+      store.delete(chosen[1].id, chosen[1].revision)
+    else
+      store.delete_many(chosen)
+    end
     render()
-  end))
+  end
+  mapping(buffer, "n", "x", guarded(remove_targets))
+  mapping(buffer, "x", "x", guarded(function() select_range(); remove_targets() end))
   mapping(buffer, "n", "q", function()
     if services.quit then services.quit() else vim.cmd("qa!") end
   end)
   mapping(buffer, "n", "<Esc>", function()
+    if state.tab == "bookmarks" and next(marked) then
+      marked = {}
+      draw_selection()
+      return
+    end
     if services.quit then services.quit() else vim.cmd("qa!") end
   end)
 
   panel.refresh = render
   render()
   return panel
+end
+
+-- Read the saved bookmarks without starting Python, or return nil. It is only a shortcut:
+-- bookmark_store.py makes the same checks, so it repairs or reports whatever looks unusual here.
+-- It replaces the file on every change, so a read without its lock still gets a whole file.
+function M.read_saved()
+  local uv = vim.uv
+  local home = vim.env.XDG_DATA_HOME
+  if not home or home == "" then home = (vim.env.HOME or "") .. "/.local/share" end
+  if home:sub(1, 1) ~= "/" then return nil end
+  local path = home .. "/rex-annotation/bookmarks.json"
+  local folder, info = uv.fs_lstat(home .. "/rex-annotation"), uv.fs_lstat(path)
+  if not folder or folder.type ~= "directory" or folder.uid ~= uv.getuid() or folder.mode % 4096 ~= 448 -- 0700
+    or not info or info.type ~= "file" or info.uid ~= uv.getuid() or info.mode % 4096 ~= 384 -- 0600
+    or info.size > 16 * 1024 * 1024 then return nil end
+  local fd = uv.fs_open(path, "r", 0)
+  if not fd then return nil end
+  local opened = uv.fs_fstat(fd)
+  local text = opened and opened.ino == info.ino and opened.dev == info.dev and uv.fs_read(fd, opened.size, 0)
+  uv.fs_close(fd)
+  if not text or #text ~= opened.size then return nil end
+  local ok, document = pcall(vim.json.decode, text)
+  if not ok or type(document) ~= "table" or document.version ~= 1 or type(document.bookmarks) ~= "table"
+    or not vim.islist(document.bookmarks) then return nil end
+  local function clean(value, control)
+    return type(value) == "string" and trim_title(value) ~= "" and not value:find(control)
+  end
+  local function time(value)
+    return type(value) == "string" and value:find("^%d%d%d%d%-[01]%d%-[0-3]%dT[0-2]%d:[0-5]%d:[0-5]%d%.%d%d%dZ$")
+  end
+  local hex = "%x"
+  local uuid = "^" .. table.concat({ hex:rep(8), hex:rep(4), hex:rep(4), hex:rep(4), hex:rep(12) }, "%-") .. "$"
+  local ids = {}
+  for _, item in ipairs(document.bookmarks) do
+    if type(item) ~= "table" or vim.tbl_count(item) ~= 6
+      or type(item.id) ~= "string" or not item.id:find(uuid) or item.id:find("%u") or ids[item.id]
+      or not clean(item.title, "[%z\1-\31\127]") or trim_title(item.title) ~= item.title
+      or not clean(item.body, "[%z\1-\8\11-\31\127]")
+      or not time(item.created_at) or not time(item.updated_at)
+      or type(item.revision) ~= "number" or item.revision < 1 or item.revision % 1 ~= 0 then return nil end
+    ids[item.id] = true
+  end
+  table.sort(document.bookmarks, function(left, right)
+    for _, key in ipairs({ "updated_at", "created_at", "id" }) do
+      if left[key] ~= right[key] then return left[key] > right[key] end
+    end
+    return false
+  end)
+  return document.bookmarks
 end
 
 function M.start(target, extra)
@@ -470,8 +590,11 @@ function M.start(target, extra)
     assert(result.code == 0, "Bookmark storage failed. " .. (result.stderr or ""))
     return vim.json.decode(result.stdout)
   end
+  local function list()
+    return M.read_saved() or request({ op = "list" }).bookmarks
+  end
   local store = {
-    list = function() return request({ op = "list" }).bookmarks end,
+    list = list,
     create = function(title, body) return request({ op = "create", title = title, body = body }).bookmarks end,
     update = function(id, title, body, expected_revision)
       return request({ op = "update", id = id, title = title, body = body,
@@ -479,6 +602,12 @@ function M.start(target, extra)
     end,
     delete = function(id, expected_revision)
       return request({ op = "delete", id = id, expected_revision = expected_revision }).bookmarks
+    end,
+    -- All of them, or none.
+    delete_many = function(chosen)
+      return request({ op = "delete_many", items = vim.tbl_map(function(bookmark)
+        return { id = bookmark.id, expected_revision = bookmark.revision }
+      end, chosen) }).bookmarks
     end,
   }
   local services = {

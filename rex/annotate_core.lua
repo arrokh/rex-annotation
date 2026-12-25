@@ -267,44 +267,27 @@ function M.identity(process)
     cwd = type(p.cwd) == "string" and p.cwd or nil }
 end
 
-local function same_process(left, right)
+function M.same_process(left, right)
   return left and right and left.agent == right.agent and left.pid == right.pid
     and left.path == right.path and left.script == right.script and left.argv0 == right.argv0
 end
+local same_process = M.same_process
 
-function M.insert(call, target, original, payload, pi_insert, validate_session)
-  text(payload)
-  assert(original, "No recognized agent was captured; copy instead")
+local function check_process(call, target, original, message)
   local args = { session_id = target.session_id, block_id = target.block_id, args = vim.empty_dict() }
   local current = M.identity(call("com.superlogical.terminal.process", args))
-  assert(same_process(current, original), "Destination process changed; copy instead")
-  if pi_insert then
-    assert(current.agent == "Pi", "Editor bridge is only supported for Pi")
-    return pi_insert(payload) -- Exact text through Pi's editor API, independent of Vim mode.
-  end
-  if validate_session then validate_session() end
-  local modes = call("com.superlogical.terminal.modes", args)
-  local bracketed = false
-  for _, mode in ipairs(modes.modes or {}) do
-    if mode.number == 2004 and not mode.ansi and mode.set == true then bracketed = true end
-  end
-  assert(bracketed, "Destination does not enable bracketed paste; copy instead")
-  -- Never retry this side effect: a timeout can mean the paste already happened.
-  return call("block.event", { session_id = target.session_id, block_id = target.block_id,
-    event = { type = "paste", payload = { text = payload } } })
+  assert(same_process(current, original), message or "Destination process changed; copy instead")
+  return current, args
 end
 
-function M.send(call, target, original, payload, pi_send, validate_session)
-  text(payload)
-  assert(original, "No recognized agent was captured; copy instead")
-  local args = { session_id = target.session_id, block_id = target.block_id, args = vim.empty_dict() }
-  local current = M.identity(call("com.superlogical.terminal.process", args))
-  assert(same_process(current, original), "Destination process changed; copy instead")
-  if pi_send then
-    assert(current.agent == "Pi", "Editor bridge is only supported for Pi")
-    return pi_send(payload)
-  end
-  if validate_session then validate_session() end
+-- The steps of a delivery. Each makes several Rex calls, and gives focus back to the source pane
+-- when it is the last one: `overlay` is the block ID of this view. They run in Neovim, or inside
+-- one `rex do` process, where `vim` has only empty_dict (see M.run_step). `call` is the same in both.
+M.steps = {}
+
+-- Returns "sent", or "pasted" when Enter must follow.
+function M.steps.paste(call, target, original, payload, submit, overlay)
+  local _, args = check_process(call, target, original)
   -- Require bracketed paste (mode 2004) before both atomic and legacy sends:
   -- Rex's terminal.input paste part converts newlines to carriage returns when
   -- mode 2004 is off, which would split a multiline annotation across submits.
@@ -314,38 +297,146 @@ function M.send(call, target, original, payload, pi_send, validate_session)
     if mode.number == 2004 and not mode.ansi and mode.set == true then bracketed = true end
   end
   assert(bracketed, "Destination does not enable bracketed paste; copy instead")
-  -- Atomic paste + Enter via com.superlogical.terminal.input (Rex >= 1.0.2-preview.1)
-  -- prevents other input or state drift between paste and submit.
-  local input_ok, input_result = pcall(call, "com.superlogical.terminal.input", {
-    session_id = target.session_id,
-    block_id = target.block_id,
-    args = {
-      parts = {
-        { paste = payload },
-        { key = "enter" },
+  if submit then
+    -- Atomic paste + Enter via com.superlogical.terminal.input (Rex >= 1.0.2-preview.1)
+    -- prevents other input or state drift between paste and submit.
+    local input_ok, input_result = pcall(call, "com.superlogical.terminal.input", {
+      session_id = target.session_id,
+      block_id = target.block_id,
+      args = {
+        parts = {
+          { paste = payload },
+          { key = "enter" },
+        },
       },
-    },
-  })
-  if input_ok then return input_result end
-  local input_err = tostring(input_result)
-  if not (input_err:find("method not found", 1, true) and input_err:find('"input"', 1, true)) then
-    error(input_result, 0)
+    })
+    if input_ok then
+      return "sent", M.steps.focus(call, target, overlay)
+    end
+    local input_err = tostring(input_result)
+    if not (input_err:find("method not found", 1, true) and input_err:find('"input"', 1, true)) then
+      error(input_result, 0)
+    end
+    -- Older Rex servers without com.superlogical.terminal.input fall back to
+    -- bracketed paste + post-paste revalidation + Enter via block.event.
   end
-  -- Older Rex servers without com.superlogical.terminal.input fall back to
-  -- bracketed paste + post-paste revalidation + Enter via block.event.
+  -- Never retry this side effect: a timeout can mean the paste already happened.
   call("block.event", { session_id = target.session_id, block_id = target.block_id,
     event = { type = "paste", payload = { text = payload } } })
-  if validate_session then
-    local valid, failure = pcall(validate_session)
-    assert(valid, "Session changed after paste; message was not submitted. Inspect the draft before retrying. " .. tostring(failure))
-  end
-  current = M.identity(call("com.superlogical.terminal.process", args))
-  assert(same_process(current, original),
+  return "pasted", not submit and M.steps.focus(call, target, overlay)
+end
+
+function M.steps.enter(call, target, original, overlay)
+  check_process(call, target, original,
     "Destination process changed after paste; message was not submitted. Inspect the draft before retrying")
   local ok, result = pcall(call, "block.event", { session_id = target.session_id, block_id = target.block_id,
     event = { type = "key", payload = { key = "enter" } } })
   assert(ok, "Paste was sent but Enter failed; inspect the draft before retrying. " .. tostring(result))
+  return "sent", M.steps.focus(call, target, overlay)
+end
+
+-- Whether focus needs no more work. The delivery is done by now, so a failure here is not its failure.
+function M.steps.focus(call, target, overlay)
+  return type(overlay) == "string" and pcall(M.restore_focus, call, target, overlay)
+end
+
+local function in_neovim(call)
+  return function(step, ...) return M.steps[step](call, ...) end
+end
+
+-- Check the conversation right before the paste. A changed process explains a failed check better.
+local function validated(call, target, original, validate_session)
+  if not validate_session then return end
+  local ok, err = pcall(validate_session)
+  if ok then return end
+  local asked, process = pcall(call, "com.superlogical.terminal.process",
+    { session_id = target.session_id, block_id = target.block_id, args = vim.empty_dict() })
+  assert(not asked or same_process(M.identity(process), original), "Destination process changed; copy instead")
+  error(err, 0)
+end
+
+-- run: how to run a step, such as M.run_step. overlay: see M.steps. Returns whether focus is back.
+function M.insert(call, target, original, payload, pi_insert, validate_session, run, overlay)
+  text(payload)
+  assert(original, "No recognized agent was captured; copy instead")
+  if pi_insert then
+    local current = check_process(call, target, original)
+    assert(current.agent == "Pi", "Editor bridge is only supported for Pi")
+    pi_insert(payload) -- Exact text through Pi's editor API, independent of Vim mode.
+    return false
+  end
+  validated(call, target, original, validate_session)
+  local _, focused = (run or in_neovim(call))("paste", target, original, payload, false, overlay)
+  return focused
+end
+
+function M.send(call, target, original, payload, pi_send, validate_session, run, overlay)
+  text(payload)
+  assert(original, "No recognized agent was captured; copy instead")
+  if pi_send then
+    local current = check_process(call, target, original)
+    assert(current.agent == "Pi", "Editor bridge is only supported for Pi")
+    pi_send(payload)
+    return false
+  end
+  run = run or in_neovim(call)
+  validated(call, target, original, validate_session)
+  local state, focused = run("paste", target, original, payload, true, overlay)
+  if state == "sent" then return focused end
+  if validate_session then
+    local valid, failure = pcall(validate_session)
+    assert(valid, "Session changed after paste; message was not submitted. Inspect the draft before retrying. " .. tostring(failure))
+  end
+  local ok, entered, done = pcall(run, "enter", target, original, overlay)
+  if not ok then
+    if not tostring(entered):find("nspect the draft", 1, true) then
+      entered = "Paste was sent but Enter failed; inspect the draft before retrying. " .. tostring(entered)
+    end
+    error(entered, 0)
+  end
+  return done
+end
+
+-- Every `rex` process takes about 20 ms to start, however little it does. So run all calls of a
+-- step in one. Its result says whether the step ran; without one, it may or may not have pasted.
+local STEP_SCRIPT = [[
+vim = { empty_dict = function() return {} end }
+local request = rex.args
+local loaded, core = pcall(dofile, request.core)
+if not loaded then return { unavailable = tostring(core) } end
+local function call(method, args)
+  local result, err = rex.call(method, args)
+  if not result then error(err or (method .. " failed"), 0) end
   return result
+end
+local arguments = request.arguments
+local ok, state, focused = pcall(core.steps[request.step], call, unpack(arguments, 1, request.count))
+if not ok then return { ok = false, error = tostring(state) } end
+return { ok = true, state = state, focused = focused == true }
+]]
+
+function M.run_step(call, step, target, ...)
+  local source = debug.getinfo(1, "S").source:gsub("^@", "")
+  local arguments = { { session_id = target.session_id, block_id = target.block_id, window_id = target.window_id,
+    separate_tab = target.separate_tab }, ... }
+  local count = select("#", ...) + 1
+  for index = 1, count do if arguments[index] == nil then arguments[index] = vim.NIL end end
+  local result = vim.system({ "rex", "--timeout", "5s", "do", "-s", target.session_id, "-e", STEP_SCRIPT,
+    "--args", "-", "--json" }, {
+    stdin = vim.json.encode({ core = vim.fn.fnamemodify(source, ":p"), step = step, arguments = arguments, count = count }),
+    text = true, timeout = 15000,
+  }):wait()
+  local decoded, answer = pcall(vim.json.decode, result.stdout or "")
+  if result.code == 0 and decoded and type(answer) == "table" then
+    if answer.ok == true then return answer.state, answer.focused end
+    if answer.ok == false then error(answer.error, 0) end
+  end
+  -- Only a step that certainly did not start may run again.
+  if (result.code == 0 and decoded and type(answer) == "table" and answer.unavailable)
+    or (result.code ~= 0 and (result.stderr or ""):find('unknown command "do"', 1, true)) then
+    return M.steps[step](call, target, ...)
+  end
+  error("Rex request failed or timed out; draft kept. " .. (result.stderr or ""), 0)
 end
 
 -- One local request per action. Socket inode contains no transcript or handoff payload.
@@ -388,7 +479,8 @@ function M.pi_request(target, pid, request)
 end
 
 -- Native Codex/Claude/Antigravity/OpenCode adapters read only an explicitly registered or PID-verified transcript.
-function M.agent_request(target, original, request)
+-- Start a request. The returned function waits for the response, or raises its error.
+function M.start_agent_request(target, original, request)
   local agents = { Codex = "codex", ["Claude Code"] = "claude", Antigravity = "agy", OpenCode = "opencode" }
   local agent = original and agents[original.agent]
   assert(agent, "No supported native transcript adapter")
@@ -396,7 +488,7 @@ function M.agent_request(target, original, request)
     "Unsupported agent annotation request")
   local source = debug.getinfo(1, "S").source:gsub("^@", "")
   local root = assert(source:match("^(.*[/\\])"), "Missing plugin directory") .. "../"
-  local command = { "python3", root .. "integrations/session_replies.py", request.op,
+  local command = { "python3", root .. "integrations/run_session_replies.py", request.op,
     "--agent", agent, "--pid", tostring(original.pid), "--session", target.session_id, "--block", target.block_id }
   if request.op == "replies" then
     command[#command + 1] = "--include-prompts"
@@ -406,14 +498,21 @@ function M.agent_request(target, original, request)
     command[#command + 1] = request.sessionId
   end
   -- The adapter bounds each check itself; this covers a busy machine running several of them.
-  local result = vim.system(command, { text = true, timeout = 20000 }):wait()
-  assert(result.code ~= 124, "Agent session check timed out; notes kept. Try again.")
-  assert(result.code == 0, "Agent session unavailable; notes kept. " .. (result.stderr or result.stdout or ""))
-  assert(#(result.stdout or "") <= 12 * 1024 * 1024, "Agent reply response is too large")
-  local response = vim.json.decode(result.stdout)
-  assert(type(response) == "table" and type(response.sessionId) == "string", "Invalid agent session response")
-  assert(not request.sessionId or response.sessionId == request.sessionId, "Agent conversation changed; open a new annotation pane")
-  return response
+  local process = vim.system(command, { text = true, timeout = 20000 })
+  return function()
+    local result = process:wait()
+    assert(result.code ~= 124, "Agent session check timed out; notes kept. Try again.")
+    assert(result.code == 0, "Agent session unavailable; notes kept. " .. (result.stderr or result.stdout or ""))
+    assert(#(result.stdout or "") <= 12 * 1024 * 1024, "Agent reply response is too large")
+    local response = vim.json.decode(result.stdout)
+    assert(type(response) == "table" and type(response.sessionId) == "string", "Invalid agent session response")
+    assert(not request.sessionId or response.sessionId == request.sessionId, "Agent conversation changed; open a new annotation pane")
+    return response
+  end
+end
+
+function M.agent_request(target, original, request)
+  return M.start_agent_request(target, original, request)()
 end
 
 local function parse_timestamp(value)

@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import native_scope
 from session_replies import ReplyError, ReplyTimeout
@@ -60,18 +60,20 @@ def _running_sessions(executable: str) -> Optional[List[Dict[str, Any]]]:
 
 
 def shown_session(pid: int, executable: str, rex_session: str, rex_block: str,
-                  claude_pid: int) -> Optional[Dict[str, Any]]:
+                  claude_pid: int, pane_title: Optional[Callable[[], Any]] = None,
+                  running_sessions: Optional[Callable[[], Any]] = None) -> Optional[Dict[str, Any]]:
     """Return the background session this Claude pane shows instead of its own, else None.
 
     `pid` is the pane's foreground process. `claude_pid` differs only under CUX, which runs
-    Claude as its child.
+    Claude as its child. `pane_title` and `running_sessions` return the results of requests
+    already under way.
     """
-    pane = _pane_title(rex_session, rex_block)
+    pane = pane_title() if pane_title else _pane_title(rex_session, rex_block)
     title = pane.get("title") if isinstance(pane, dict) else None
     owner = pane.get("owner") if isinstance(pane, dict) else None
     if not isinstance(title, str) or not title or not isinstance(owner, dict) or owner.get("pid") != pid:
         return None  # Only the pane's own Claude or CUX process may name the session it shows.
-    sessions = _running_sessions(executable)
+    sessions = running_sessions() if running_sessions else _running_sessions(executable)
     if sessions is None:
         return None
     if any(session.get("pid") == claude_pid and session.get("name") == title for session in sessions):
