@@ -69,6 +69,14 @@ function M.wrap_cells(text, width)
   return result
 end
 
+-- Lines that show one short text in the middle of an empty area.
+function M.centered(text, width, height)
+  local lines = {}
+  for row = 1, math.max(1, height) do lines[row] = "" end
+  lines[math.ceil(#lines / 2)] = string.rep(" ", math.max(0, math.floor((width - vim.api.nvim_strwidth(text)) / 2))) .. text
+  return lines
+end
+
 -- Hints are "key action" strings. Return wrapped lines of { text, highlight } chunks.
 function M.hint_lines(hints, width)
   local lines, line, used = {}, {}, 0
@@ -124,6 +132,14 @@ function M.set_hints(buffer, win, hints)
     vim.api.nvim_buf_set_extmark(buffer, hint_namespace, 0, 0, { virt_lines = vim.list_slice(lines, 2) })
   end
   return #lines
+end
+
+-- A list that is still being read: room for the hints, the column names, then the text in the middle.
+-- The rows later take the same places, so nothing above them moves.
+function M.loading_lines(win, hints, names, text)
+  local width = vim.api.nvim_win_get_width(win)
+  local above = #M.hint_lines(hints, math.max(1, width)) + 1
+  return vim.list_extend({ "", names }, M.centered(text, width, vim.fn.getwininfo(win)[1].height - above))
 end
 
 function M.clear_hints(buffer)

@@ -1299,6 +1299,94 @@ test("several selected bookmarks are sent as one message or removed together", f
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
 end)
 
+test("Ctrl+U and Ctrl+D move bookmarks, and the cursor and the selection follow them", function()
+  vim.cmd("only")
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records, moves = {}, {}
+  for index, title in ipairs({ "First", "Second", "Third" }) do
+    records[index] = { id = "b" .. index, title = title, body = "text " .. index, revision = 1 }
+  end
+  local panel = view.open({ clipboard = false }, {
+    list = function() return vim.deepcopy(records) end,
+    move = function(ids, direction)
+      moves[#moves + 1] = { ids, direction }
+      if direction == "down" then table.insert(records, 2, table.remove(records, 1)) end
+    end,
+  }, { quit = function() end,
+    messages = function() return { messages = { { id = "m", timestamp = "", text = "Typed" } } } end })
+  local function press(keys) vim.fn.feedkeys(vim.keycode(keys), "xt") end
+  vim.api.nvim_win_set_cursor(0, { 3, 0 })
+  press("<C-d>")
+  eq({ { { "b1" }, "down" } }, moves)
+  eq(4, vim.api.nvim_win_get_cursor(0)[1])
+  assert(vim.api.nvim_get_current_line():find("First", 1, true))
+  press("3GVj<C-u>") -- A range, and then the selection it leaves.
+  press("5G<C-u>")
+  eq({ { "b2", "b1" }, "up" }, moves[2])
+  eq({ { "b2", "b1" }, "up" }, moves[3])
+  eq(5, vim.api.nvim_win_get_cursor(0)[1]) -- Not moved: another bookmark is under the cursor.
+  assert(vim.wo[0].statusline:find("2 selected", 1, true), vim.wo[0].statusline)
+  press("2<C-d>")
+  eq(3, #moves) -- Messages stay in time order.
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
+test("a list or reply that is still being read already has the header it keeps", function()
+  local old_system, old_state = vim.system, vim.env.XDG_STATE_HOME
+  vim.env.XDG_STATE_HOME = vim.fn.tempname()
+  local view = dofile(root .. "annotate_view.lua")
+  local function screen()
+    local result = {}
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local info = vim.fn.getwininfo(win)[1]
+      result[#result + 1] = { row = info.winrow, height = info.height, winbar = vim.wo[win].winbar,
+        lines = vim.api.nvim_buf_get_lines(info.bufnr, 0, -1, false) }
+    end
+    return result
+  end
+  local waiting, answer
+  vim.system = function(command)
+    return { wait = function()
+      if command[1] == "python3" then waiting = screen() end
+      return answer
+    end }
+  end
+  local target = { session_id = "s", block_id = "b", summary = false, render_markdown = false,
+    process = { foreground = { pid = 42, path = "/bin/codex", cwd = "/work/app" } } }
+  local function start(options)
+    vim.cmd("only")
+    vim.wo[0].list = false -- As in a new pane.
+    view.start(vim.tbl_extend("force", vim.deepcopy(target), options))
+    return screen()
+  end
+  local ok, err = pcall(function()
+    answer = { code = 0, stdout = vim.json.encode({ sessionId = "s", replies = { { id = "r", text = "The reply" } } }) }
+    local shown = start({})
+    eq(2, #waiting)
+    eq(shown[1], waiting[1]) -- The whole help bar.
+    eq({ shown[2].row, shown[2].height }, { waiting[2].row, waiting[2].height })
+    local middle = math.ceil(waiting[2].height / 2)
+    assert(waiting[2].lines[middle]:find("^%s+Reading the replies…$"), vim.inspect(waiting[2]))
+    eq({ "The reply" }, shown[2].lines)
+
+    shown = start({ auto_open_latest = false })
+    eq({ shown[1].winbar, shown[1].lines[1], shown[1].lines[2] },
+      { waiting[1].winbar, waiting[1].lines[1], waiting[1].lines[2] })
+
+    for _, options in ipairs({ {}, { auto_open_latest = false } }) do
+      answer = { code = 1, stderr = "no active reply binding" }
+      shown = start(options)
+      eq(1, #shown) -- The error screen has the pane for itself.
+      eq("", shown[1].winbar)
+      assert(table.concat(shown[1].lines, "\n"):find("no active reply binding", 1, true))
+      eq(false, vim.wo[0].list)
+    end
+  end)
+  vim.system, vim.env.XDG_STATE_HOME = old_system, old_state
+  vim.cmd("only")
+  assert(ok, err)
+end)
+
 test("sending a bookmark targets the pane's current agent and conversation", function()
   local view = dofile(root .. "annotate_view.lua")
   local target = { session_id = "session:test", block_id = "block:source" }
@@ -1431,7 +1519,7 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
     view.start({ session_id = "session:test", block_id = "block:source", client_id = "client:local",
       clipboard = true, auto_open_latest = false, summary = false, render_markdown = false })
     eq({ "com.superlogical.terminal.process", "replies" }, calls)
-    eq({ "Codex %<· /work/app", "  Reading the replies…" }, opening) -- Shown while the agent is read.
+    eq({ vim.wo[0].winbar, "  Time │ Notes │ Reply" }, opening) -- In place while the agent is read.
     assert(vim.wo[0].winbar:find("/work/app", 1, true), vim.wo[0].winbar)
     local marks = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("rex-annotate-picker-last-message"),
       0, -1, { details = true })
@@ -2765,6 +2853,13 @@ test("saved bookmarks open without Python, equal its list, and leave anything un
     store({ op = "create", title = "Second", body = "Two" })
     store({ op = "update", id = first.id, title = "Third", body = "One", expected_revision = 1 })
     eq(store({ op = "list" }).bookmarks, bookmarks_view.read_saved())
+    store({ op = "move", ids = { first.id }, direction = "down" })
+    eq("Second", bookmarks_view.read_saved()[1].title)
+    store({ op = "create", title = "New", body = "On top" })
+    eq({ "New", "Second", "Third" }, vim.tbl_map(function(item) return item.title end, bookmarks_view.read_saved()))
+    eq(store({ op = "list" }).bookmarks, bookmarks_view.read_saved())
+    store({ op = "delete", id = store({ op = "list" }).bookmarks[1].id, expected_revision = 1 })
+    store({ op = "move", ids = { first.id }, direction = "up" })
 
     vim.system = function() error("Python started") end
     vim.cmd("only")
@@ -2788,7 +2883,8 @@ test("saved bookmarks open without Python, equal its list, and leave anything un
       { '"revision": 1', '"revision": 1.5' }, { '"title": "Second"', '"title": " "' },
       { '"title": "Second"', '"title": "a\\tb"' }, { '"body": "Two"', '"body": "a\\u0007b"' },
       { '"body": "Two"', '"body": "Two", "extra": 1' }, { '"body": "Two"', '"body": null' },
-      { '"updated_at": "', '"updated_at": "x' }, { '"id": "', '"id": "x' }, { "^{", "" } }) do
+      { '"updated_at": "', '"updated_at": "x' }, { '"id": "', '"id": "x' }, { "^{", "" },
+      { '"order": %[', '"order": [1, ' }, { '"order": %[', '"order": ["a", "a", ' }, { '"order": %[', '"order": [["a"], ' } }) do
       local text, count = good:gsub(change[1], (change[2]:gsub("%%", "%%%%")), 1)
       eq(1, count)
       eq(nil, saved(text))

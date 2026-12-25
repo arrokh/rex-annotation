@@ -127,6 +127,41 @@ local function reply_help(title, width, has_list)
   return help, title_lines, hints
 end
 
+-- The help bar in a split of its own: winbar truncates long detail titles and cannot reflow.
+local header_ns = vim.api.nvim_create_namespace("rex-annotate-header")
+local function open_header(win)
+  local header = scratch({ "" })
+  local header_win = vim.api.nvim_open_win(header, false, { split = "above", win = win, height = 1 })
+  vim.wo[header_win].winbar = ""
+  vim.wo[header_win].statusline = " "
+  vim.wo[header_win].cursorline = false
+  vim.wo[header_win].number = false
+  vim.wo[header_win].winhighlight = "Normal:RexAnnotateHeader,EndOfBuffer:RexAnnotateHeader"
+  vim.wo[header_win].relativenumber = false
+  vim.wo[header_win].wrap = false
+  vim.wo[header_win].winfixheight = true
+  return header, header_win
+end
+
+local function draw_header(header, header_win, win, help, title_lines, hints)
+  vim.bo[header].modifiable = true
+  vim.api.nvim_buf_set_lines(header, 0, -1, false, help)
+  vim.bo[header].modifiable = false
+  vim.api.nvim_buf_clear_namespace(header, header_ns, 0, -1)
+  if #help > 0 and #help[1] > 0 then
+    vim.api.nvim_buf_set_extmark(header, header_ns, 0, 0, {
+      end_col = #help[1], hl_group = "RexAnnotateHeaderTitle",
+    })
+  end
+  for index, chunks in ipairs(hints) do
+    table_view.mark_chunks(header, header_ns, title_lines + index - 1, chunks)
+  end
+  local available = vim.api.nvim_win_get_height(win) + vim.api.nvim_win_get_height(header_win)
+  local height = math.min(#help, math.max(1, available - 3))
+  if vim.api.nvim_win_get_height(header_win) ~= height then vim.api.nvim_win_set_height(header_win, height) end
+  vim.api.nvim_win_set_cursor(header_win, { 1, 0 })
+end
+
 local function statusline_text(value)
   local escaped = tostring(value):gsub("%%", "%%%%")
   return escaped
@@ -194,18 +229,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
   local source = drawn and drawn.buf or scratch(lines)
   local win = vim.api.nvim_get_current_win()
   if drawn then show_drawn(win, source, drawn.options) else vim.api.nvim_win_set_buf(win, source) end
-  -- Keep help in an owned split: winbar truncates long detail titles and cannot reflow.
-  local header = scratch({ "" })
-  local header_ns = vim.api.nvim_create_namespace("rex-annotate-header")
-  local header_win = vim.api.nvim_open_win(header, false, { split = "above", win = win, height = 1 })
-  vim.wo[header_win].winbar = ""
-  vim.wo[header_win].statusline = " "
-  vim.wo[header_win].cursorline = false
-  vim.wo[header_win].number = false
-  vim.wo[header_win].winhighlight = "Normal:RexAnnotateHeader,EndOfBuffer:RexAnnotateHeader"
-  vim.wo[header_win].relativenumber = false
-  vim.wo[header_win].wrap = false
-  vim.wo[header_win].winfixheight = true
+  local header, header_win = open_header(win)
   reply_window(win)
   if drawn then
     if target.render_markdown then markdown.refresh_rich(source, target.render_markdown) end
@@ -245,22 +269,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     else
       help, title_lines, hints = reply_help(tostring(source_title or "SNAPSHOT"), width, on_back)
     end
-    vim.bo[header].modifiable = true
-    vim.api.nvim_buf_set_lines(header, 0, -1, false, help)
-    vim.bo[header].modifiable = false
-    vim.api.nvim_buf_clear_namespace(header, header_ns, 0, -1)
-    if #help > 0 and #help[1] > 0 then
-      vim.api.nvim_buf_set_extmark(header, header_ns, 0, 0, {
-        end_col = #help[1], hl_group = "RexAnnotateHeaderTitle",
-      })
-    end
-    for index, chunks in ipairs(hints) do
-      table_view.mark_chunks(header, header_ns, title_lines + index - 1, chunks)
-    end
-    local available = vim.api.nvim_win_get_height(win) + vim.api.nvim_win_get_height(header_win)
-    local height = math.min(#help, math.max(1, available - 3))
-    if vim.api.nvim_win_get_height(header_win) ~= height then vim.api.nvim_win_set_height(header_win, height) end
-    vim.api.nvim_win_set_cursor(header_win, { 1, 0 })
+    draw_header(header, header_win, win, help, title_lines, hints)
   end
   vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, { group = group, callback = refresh_header })
   local delivery_error
@@ -745,6 +754,20 @@ end
 local relative_time = core.relative_time
 
 -- ASCII time labels fit six cells. Note counts are drawn over the empty second column.
+local picker_hints = { "j/k move", "Enter open", "m manage", "p preview",
+  "Ctrl+Enter send", "Ctrl+D/U scroll", "/ search", "q/Esc close" }
+
+local function picker_winbar(agent_title, folder)
+  return statusline_text(agent_title == "Pi" and "PI REPLIES" or agent_title .. " REPLIES")
+    .. (type(folder) == "string" and folder ~= "" and " %<· " .. statusline_text(folder:gsub("[%c]", " ")) .. " · "
+      or " %<· ") .. "newest first"
+end
+
+local function reply_title(agent_title, folder)
+  return (agent_title == "Pi" and "PI REPLY" or agent_title .. " REPLY")
+    .. (type(folder) == "string" and folder ~= "" and " · " .. folder:gsub("[%c]", " ") or "")
+end
+
 local reply_columns = { { width = 6, align = "right" }, { width = 5, align = "right" } }
 local note_column = 6 + #" │ "
 local function reply_row(reply, text)
@@ -758,7 +781,6 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   assert(type(agent_title) == "string" and agent_title:match("%S") and #agent_title <= 80,
     "Invalid assistant title")
   agent_title = agent_title:gsub("[%c]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-  local heading = agent_title == "Pi" and "PI REPLIES" or agent_title .. " REPLIES"
   assert(type(replies) == "table" and #replies > 0,
     "No visible assistant replies in the active " .. agent_title .. " session")
   local lines = { "", -- Row 1 holds the keyboard hints; see refresh_hints.
@@ -826,13 +848,10 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   local hint_height = 1
   local function refresh_hints()
     if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then return end
-    hint_height = table_view.set_hints(buf, win, { "j/k move", "Enter open", "m manage", "p preview",
-      "Ctrl+Enter send", "Ctrl+D/U scroll", "/ search", "q/Esc close" })
+    hint_height = table_view.set_hints(buf, win, picker_hints)
   end
   refresh_hints()
-  local folder = type(picker_opts.folder) == "string" and picker_opts.folder ~= ""
-    and (" %<· " .. statusline_text(picker_opts.folder:gsub("[%c]", " ")) .. " · ") or " %<· "
-  vim.wo[win].winbar = statusline_text(heading) .. folder .. "newest first"
+  vim.wo[win].winbar = picker_winbar(agent_title, picker_opts.folder)
   local drafts = core.reply_drafts(target.block_id, #replies, target.heading, target.strip_file_urls)
   local note_marks = vim.api.nvim_create_namespace("rex-annotate-picker-notes")
   local function note_count(count) return count .. (count == 1 and " note" or " notes") end
@@ -924,10 +943,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       if vim.api.nvim_buf_is_valid(entry.buf) then pcall(vim.api.nvim_buf_delete, entry.buf, { force = true }) end
     end)
   end
-  local source_title = agent_title == "Pi" and "PI REPLY" or agent_title .. " REPLY"
-  if type(picker_opts.folder) == "string" and picker_opts.folder ~= "" then
-    source_title = source_title .. " · " .. picker_opts.folder:gsub("[%c]", " ")
-  end
+  local source_title = reply_title(agent_title, picker_opts.folder)
   local preview_win, preview_buf, preview_row, shown_preview
   local leave_preview
   local function close_reply_preview()
@@ -1409,15 +1425,50 @@ function M.refocus_ios(target, block)
   vim.defer_fn(function() check(0) end, 1200)
 end
 
--- Show at once what is opening. Reading the replies takes longer, and the pane was empty meanwhile.
-local function show_opening(original)
+-- Show at once the header of the view that is opening, in its final place, while the replies are
+-- read. detail: whether the newest reply opens, not the list. Returns how to take it away again;
+-- the next view must follow without a redraw in between.
+local function show_opening(original, detail)
   local win = vim.api.nvim_get_current_win()
   local folder = pane_folder(original)
-  vim.api.nvim_win_set_buf(win, scratch({ "", "  Reading the replies…" }))
-  vim.wo[win].winbar = statusline_text(original.agent)
-    .. (folder and " %<· " .. statusline_text((folder:gsub("[%c]", " "))) or "")
-  vim.wo[win].statusline = " Rex Annotate"
+  local before = {}
+  for _, name in ipairs({ "winbar", "statusline", "wrap", "number", "cursorline", "list", "listchars" }) do
+    before[name] = vim.wo[win][name]
+  end
+  -- Pi answers within a few milliseconds: a text would only flash.
+  local text = original.agent == "Pi" and "" or "Reading the replies…"
+  local buf = scratch({})
+  vim.api.nvim_win_set_buf(win, buf)
+  local header, header_win
+  local function fill(lines)
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+  end
+  if detail then
+    set_annotation_colors()
+    header, header_win = open_header(win)
+    local width = vim.api.nvim_win_get_width(win)
+    draw_header(header, header_win, win, reply_help(reply_title(original.agent, folder), width, true))
+    fill(table_view.centered(text, width, vim.api.nvim_win_get_height(win)))
+  else
+    vim.wo[win].winbar = picker_winbar(original.agent, folder)
+    fill(table_view.loading_lines(win, picker_hints, table_view.row(reply_columns, { "Time", "Notes", "Reply" }), text))
+    table_view.window(win)
+    vim.wo[win].cursorline = false
+    table_view.decorate(buf, reply_columns, 2, 2, 2)
+    table_view.set_hints(buf, win, picker_hints)
+  end
+  vim.wo[win].statusline = " Rex Annotate · reading… "
   vim.cmd.redraw()
+  return function()
+    if header_win and vim.api.nvim_win_is_valid(header_win) then vim.api.nvim_win_close(header_win, true) end
+    if header and vim.api.nvim_buf_is_valid(header) then vim.api.nvim_buf_delete(header, { force = true }) end
+    if not vim.api.nvim_win_is_valid(win) then return end
+    vim.api.nvim_win_set_buf(win, scratch({}))
+    if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
+    for name, value in pairs(before) do vim.wo[win][name] = value end
+  end
 end
 
 function M.start(target)
@@ -1437,17 +1488,19 @@ function M.start(target)
     local ok, err = pcall(core.run_step, api, "focus", target, vim.env.REX_BLOCK)
     if not ok then notify("Could not restore source focus: " .. tostring(err)) end
   end })
+  local close_opening = function() end
   local ok, err = pcall(function()
     if target.mode == "bookmarks" then
       dofile(directory .. "bookmarks_view.lua").start(target, {
         messages = function() return M.load_messages(target) end,
+        folder = pane_folder(launched_agent(target)),
         send = function(payload) return M.send_bookmark(target, payload) end,
       })
       return
     end
     if type(target.process) ~= "table" then original = detect_agent(target) end
     if original then
-      show_opening(original)
+      close_opening = show_opening(original, target.auto_open_latest ~= false)
       -- Runs while the request for the replies waits for its answer.
       vim.schedule(function() pcall(markdown.warm_up, target.render_markdown == nil or target.render_markdown) end)
     end
@@ -1504,6 +1557,8 @@ function M.start(target)
       quit = function() vim.cmd("qa!") end,
     }
     local response = pi_response or native_response
+    close_opening()
+    close_opening = function() end
     if response then
       if target.summary == nil then target.summary = true end
       if target.render_markdown == nil then target.render_markdown = true end
@@ -1532,6 +1587,7 @@ function M.start(target)
     vim.list_extend(error_lines, vim.split(tostring(err), "\n", { plain = true }))
     vim.list_extend(error_lines, { "", "Press q to close. No input was sent." })
     local buf = scratch(error_lines)
+    close_opening()
     vim.wo[0].winbar, vim.wo[0].statusline = "", ""
     vim.api.nvim_win_set_buf(0, buf)
     mapping(buf, "n", "q", function() vim.cmd("qa!") end)

@@ -80,6 +80,34 @@ class BookmarkStoreTests(unittest.TestCase):
         left = json.loads(self.request({"op": "delete_many", "items": [item(first), item(third)]}).stdout)["bookmarks"]
         self.assertEqual([second], left)
 
+    def test_bookmarks_keep_the_order_they_are_moved_into(self):
+        def ask(**request):
+            return json.loads(self.request(request).stdout)["bookmarks"]
+        ids = {}
+        for title in ("C", "B", "A"):
+            ids[title] = json.loads(self.request({"op": "create", "title": title, "body": "Text"}).stdout)["bookmark"]["id"]
+        def move(titles, direction):
+            return "".join(item["title"] for item in ask(op="move", ids=[ids[title] for title in titles], direction=direction))
+        path = self.data_home / "rex-annotation" / "bookmarks.json"
+        self.assertEqual(move("A", "up"), "ABC")
+        self.assertNotIn("order", json.loads(path.read_text()))  # Nothing moved, so the latest edit stays first.
+        self.assertEqual(move("A", "down"), "BAC")
+        self.assertEqual(move("AC", "up"), "ACB")
+        self.assertEqual(move("AC", "up"), "ACB")  # At the top already.
+        self.assertEqual(move("AB", "down"), "CAB")
+        listed = ask(op="list")
+        ask(op="update", id=ids["B"], title="B", body="Edited", expected_revision=1)
+        self.assertEqual([item["id"] for item in ask(op="list")], [item["id"] for item in listed])  # An edit keeps its place.
+        ask(op="create", title="New", body="Text")
+        self.assertEqual("".join(item["title"] for item in ask(op="list")), "NewCAB")
+        ask(op="delete", id=ids["A"], expected_revision=1)
+        self.assertEqual(json.loads(path.read_text())["order"], [ids["C"], ids["B"]])
+        self.assertEqual({len(item) for item in json.loads(path.read_text())["bookmarks"]}, {6})  # Older versions read it.
+        for request in ({"ids": [ids["A"]], "direction": "up"}, {"ids": [], "direction": "up"}, {"ids": "x", "direction": "up"},
+                        {"ids": [ids["B"]], "direction": "left"}):
+            with self.subTest(request=request), self.assertRaises(subprocess.CalledProcessError):
+                self.request({"op": "move", **request})
+
     def test_concurrent_agent_processes_keep_each_created_bookmark(self):
         processes = []
         for index in range(8):

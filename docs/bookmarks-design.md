@@ -38,7 +38,10 @@ same Rex host see the same list.
 For the MVP, a bookmark is a reusable text snippet with a required title and
 body, plus a stable ID, created/updated timestamps, and a revision counter used
 to reject stale edits or deletions. This is a portable snapshot, not a live link
-to an agent reply. Sort by most recently updated.
+to an agent reply. Sort by most recently updated, until the user moves a bookmark with
+`Ctrl+U`/`Ctrl+D`. The file then also holds `order`, a list of IDs next to the records:
+those keep their place, and other bookmarks come first. Older versions ignore it, and
+drop it when they save.
 
 Keep one user-level store at
 `${XDG_DATA_HOME:-~/.local/share}/rex-annotation/bookmarks.json`, shared by all

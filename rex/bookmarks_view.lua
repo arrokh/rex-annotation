@@ -100,7 +100,7 @@ end
 
 -- Row 1 of both lists holds the keyboard hints; see show().
 local bookmark_hints = { "j/k move", "Space select", "Enter view", "Ctrl+Enter send", "a add", "e edit", "xx remove",
-  "2 messages", "/ search", "q/Esc close" }
+  "Ctrl+U/D reorder", "2 messages", "/ search", "q/Esc close" }
 local message_hints = { "j/k move", "Enter save as bookmark", "1 bookmark", "/ search", "q/Esc close" }
 local mark_namespace = vim.api.nvim_create_namespace("rex-bookmarks-selected")
 local message_columns = { { width = 6, align = "right" } }
@@ -224,8 +224,13 @@ function M.open(target, store, services)
     end
     -- A long conversation can take a moment. Say so in the header too: the old
     -- one describes the other tab or the previous read.
-    if state.tab ~= "messages" then show({ "Reading your messages…" }) end
-    vim.wo[win].winbar = "Messages %<· reading…"
+    local folder = source and source.folder or services.folder
+    vim.wo[win].winbar = "Messages %<" .. (type(folder) == "string" and " · " .. escape_bar(folder) or "") .. " · reading…"
+    if state.tab ~= "messages" then
+      show(table_view.loading_lines(win, message_hints, table_view.row(message_columns, { "Time", "Message" }),
+        "Reading your messages…"), message_columns, message_hints)
+      vim.wo[win].cursorline = false
+    end
     vim.wo[win].statusline = " Rex Bookmarks · reading your messages… "
     vim.cmd.redraw()
     state.busy = true
@@ -262,7 +267,17 @@ function M.open(target, store, services)
       vim.api.nvim_set_current_win(win)
       return
     end
-    bookmarks = store.list()
+    vim.wo[win].winbar = "Bookmark"
+    bookmarks = store.list(function()
+      if vim.api.nvim_win_get_buf(win) == buffer then return end -- Keep a list that is already shown.
+      local columns = bookmark_columns({}, vim.api.nvim_win_get_width(win))
+      show(table_view.loading_lines(win, bookmark_hints, table_view.row(columns, { "Edited", "Title", "Text" }),
+        "Reading your bookmarks…"), columns, bookmark_hints)
+      vim.wo[win].cursorline = false
+      vim.wo[win].winbar = "Bookmark"
+      vim.wo[win].statusline = " Rex Bookmarks · reading… "
+      vim.cmd.redraw()
+    end)
     assert(type(bookmarks) == "table", "Bookmark store returned an invalid list")
     local kept = {}
     for _, bookmark in ipairs(bookmarks) do kept[bookmark.id] = marked[bookmark.id] end
@@ -454,6 +469,20 @@ function M.open(target, store, services)
     for _, bookmark in ipairs(range) do marked[bookmark.id] = not (toggles and all) or nil end
     draw_selection()
   end
+  -- Move the selected bookmarks, or the one under the cursor, one place. The cursor stays on its bookmark.
+  local function move_targets(direction)
+    local ids = vim.tbl_map(function(bookmark) return bookmark.id end, targets())
+    local current = rows[vim.api.nvim_win_get_cursor(win)[1]]
+    store.move(ids, direction)
+    render(current and current.id)
+  end
+  for key, direction in pairs({ ["<C-u>"] = "up", ["<C-d>"] = "down" }) do
+    mapping(buffer, "n", key, guarded(function()
+      if state.tab == "bookmarks" then move_targets(direction); return end
+      vim.cmd.normal({ bang = true, args = { vim.keycode(key) } }) -- Your messages stay in time order.
+    end))
+    mapping(buffer, "x", key, guarded(function() select_range(); move_targets(direction) end))
+  end
   mapping(buffer, "n", "<Space>", guarded(toggle))
   mapping(buffer, "x", "<Space>", guarded(function() select_range(true) end))
   mapping(buffer, "n", "<C-CR>", guarded(send_targets))
@@ -571,7 +600,17 @@ function M.read_saved()
       or type(item.revision) ~= "number" or item.revision < 1 or item.revision % 1 ~= 0 then return nil end
     ids[item.id] = true
   end
+  local place = {}
+  if document.order ~= nil then
+    if type(document.order) ~= "table" or not vim.islist(document.order) then return nil end
+    for index, id in ipairs(document.order) do
+      if type(id) ~= "string" or place[id] then return nil end
+      place[id] = index
+    end
+  end
   table.sort(document.bookmarks, function(left, right)
+    local first, second = place[left.id] or 0, place[right.id] or 0
+    if first ~= second then return first < second end
     for _, key in ipairs({ "updated_at", "created_at", "id" }) do
       if left[key] ~= right[key] then return left[key] > right[key] end
     end
@@ -590,8 +629,12 @@ function M.start(target, extra)
     assert(result.code == 0, "Bookmark storage failed. " .. (result.stderr or ""))
     return vim.json.decode(result.stdout)
   end
-  local function list()
-    return M.read_saved() or request({ op = "list" }).bookmarks
+  -- on_wait: called if this takes a new process, before waiting for it.
+  local function list(on_wait)
+    local saved = M.read_saved()
+    if saved then return saved end
+    if on_wait then on_wait() end
+    return request({ op = "list" }).bookmarks
   end
   local store = {
     list = list,
@@ -603,6 +646,7 @@ function M.start(target, extra)
     delete = function(id, expected_revision)
       return request({ op = "delete", id = id, expected_revision = expected_revision }).bookmarks
     end,
+    move = function(ids, direction) return request({ op = "move", ids = ids, direction = direction }).bookmarks end,
     -- All of them, or none.
     delete_many = function(chosen)
       return request({ op = "delete_many", items = vim.tbl_map(function(bookmark)
@@ -612,6 +656,7 @@ function M.start(target, extra)
   }
   local services = {
     messages = extra and extra.messages,
+    folder = extra and extra.folder,
     send = extra and extra.send,
     quit = function() vim.cmd("qa!") end,
     copy = function(payload)

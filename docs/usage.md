@@ -130,6 +130,10 @@ range. **Ctrl+Enter** in the list then sends all of them as one message, from th
 top of the list to the bottom with a blank line between them. `x` then `x` removes
 them together. Press Esc to clear the selection.
 
+Press `Ctrl+U` or `Ctrl+D` to move the bookmark, or all selected ones, up or down one
+place. The order is saved for every panel: an edited bookmark then keeps its place, and
+new ones go on top. Until you move one, the latest edit comes first.
+
 Press `2` to list the latest 25 messages you typed in the current pane's
 conversation, newest first; press `1` to return to bookmarks. Only `2` reads the agent's
 transcript, each time you show the list. Select a message and press **Enter**: confirm or
@@ -159,6 +163,7 @@ local user and is not synced between hosts.
 | Bookmark list | `j` / `k`, `/`, Enter | Move, search, and view a bookmark |
 | Bookmark list | `Space`, or `V` and `Space` | Select or unselect one bookmark / a range; Esc clears the selection |
 | Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal (of all selected bookmarks) |
+| Bookmark list | `Ctrl+U` / `Ctrl+D` | Move the bookmark, or all selected ones, up / down |
 | Bookmark list | `1` / `2` | Show bookmarks / the messages you typed in this pane |
 | Bookmark list and detail | `Ctrl+Enter` | Send the bookmark, or all selected ones, immediately to the agent in the source pane |
 | Messages | Enter | Save the selected message as a bookmark after editing it |
