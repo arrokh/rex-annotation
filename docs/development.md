@@ -14,7 +14,26 @@ Neovim; have those system tools available first.
 npm test
 ```
 
-The `Checks` workflow runs the fixtures and Homebrew package validation on a standard Intel macOS runner. New commits cancel older checks for the same PR, not checks on `main`. To verify Apple Silicon specifically, select **Actions → Checks → Run workflow → Run the same checks on Apple Silicon instead of Intel**. A job waiting for a hosted runner has not started any tests; inspect the first failed step or the runner annotation before diagnosing a code failure.
+### Checks on GitHub
+
+The `Checks` workflow has two jobs:
+
+| Job | Runs on | What it runs |
+| --- | --- | --- |
+| **Tests (Linux)** | Every pull request to `main`, every push to `main`, manual runs | `npm test` |
+| **Tests and Homebrew package (macOS)** | Pushes to `main` and manual runs, after the Linux job passes | `npm test`, then the Homebrew package and formula checks |
+
+Pull requests never use a macOS runner. New commits cancel older checks for the same pull request, not checks on `main`.
+
+Linux runs the same `npm test` as macOS. It skips only [`tests/test_macos_only.py`](../tests/test_macos_only.py), which tests macOS `libproc` and `sandbox-exec`. The Homebrew checks also need macOS.
+
+Did you change process lookup, `sandbox-exec` use, or packaging? Run `npm test` on a Mac before you merge. For a branch in this repository, you can start a manual run instead. If you work from a fork and have no Mac, say so in the pull request.
+
+For a manual run, select **Actions → Checks → Run workflow** and choose the branch. The macOS job uses Intel. To use Apple Silicon, select **Run the macOS checks on Apple Silicon instead of Intel**.
+
+A job waiting for a hosted runner has not started any tests; inspect the first failed step or the runner annotation before diagnosing a code failure.
+
+### Run them locally
 
 On macOS, use the same Python PATH as CI when possible:
 
@@ -153,7 +172,8 @@ hooks; never delete native transcripts, unrelated config, or a live Pi socket.
 1. Run the checks above and inspect staged files for private/generated data.
 2. Set the same version in `package.json`, `integrations/pi/package.json`, and
    `.claude-plugin/plugin.json`; update `CHANGELOG.md`.
-3. Commit and review the implementation; require the relevant CI checks to pass.
+3. Merge the implementation through a pull request, then wait for the macOS job on
+   `main` to pass.
 4. [Build the reproducible package](homebrew.md#build-a-release-package) using
    the exact versioned public asset URL, and record its SHA-256.
 5. Publish the tested commit/tag and upload that exact archive. Use

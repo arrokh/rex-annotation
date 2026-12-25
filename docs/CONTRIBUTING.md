@@ -28,3 +28,27 @@ For security issues, follow the [security policy](SECURITY.md) instead.
 
 Keep real transcripts, credentials, local configuration, and generated packages
 out of your changes. Contributions are covered by the project's [MIT license](../LICENSE).
+
+## Merge into main
+
+Only the repository maintainer can merge, and only through a pull request. Nobody
+can push to `main` directly, force-push it, or delete it. This includes the maintainer.
+
+1. **Tests (Linux)** must pass on the pull request, and the branch must be up to
+   date with `main`. Nobody can bypass this check.
+2. The maintainer merges the pull request. GitHub shows it as blocked even when the
+   check is green, because only the maintainer may update `main`. The maintainer
+   selects the option to bypass rules, or runs `gh pr merge --admin`. This does not
+   bypass the Linux check, which has its own rule without exceptions.
+3. GitHub runs the Linux tests again on `main`, then the full macOS tests and the
+   Homebrew checks. See [checks on GitHub](development.md#checks-on-github).
+
+If a check fails on `main`, the badge in the [README](../README.md) and the commit
+show it, and GitHub notifies the person who merged, if their Actions notifications
+are on. Fix it in a new pull request before you release.
+
+The check may not start by itself:
+
+- **First pull request from a fork:** the maintainer may have to approve the run.
+- **Merge conflicts:** resolve them first.
+- **Base branch changed to `main`:** push a commit, or close and reopen the pull request.
