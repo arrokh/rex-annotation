@@ -9,6 +9,7 @@
 - Pi: inserting text with a tab no longer reports an error after the text is already in the editor. Reload Pi when it is safe to get this.
 - The reply list and your messages open about twice as fast for Claude Code, Codex, Antigravity, and OpenCode. Codex and Antigravity no longer wait for `lsof` on macOS. Reload Rex once to get all of it.
 - Moving between the reply list and a reply is faster: the panel draws your replies while you read and only switches to them on a key.
+- The Annotate panel shows its title at once, with **Reading the replies…**, instead of staying empty until they are read. The first read is also faster for Codex and OpenCode.
 - The bookmark list opens without starting a Python process.
 
 ## 0.2.33

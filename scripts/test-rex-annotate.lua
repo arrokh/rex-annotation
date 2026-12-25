@@ -1398,7 +1398,7 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
   local previous = {}
   for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do previous[item.id] = true end
   vim.env.XDG_DATA_HOME = state
-  local calls = {}
+  local calls, opening = {}, nil
   vim.system = function(command, options)
     local function reply(value)
       return { wait = function() return { code = 0, stdout = vim.json.encode(value) } end }
@@ -1412,12 +1412,17 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
     end
     if command[1] == "python3" and command[2]:find("session_replies.py", 1, true) then
       calls[#calls + 1] = command[3]
+      if command[3] == "replies" then
+        return { wait = function()
+          opening = { vim.wo[0].winbar, vim.api.nvim_buf_get_lines(0, 0, -1, false)[2] }
+          return reply({ sessionId = "s", lastMessage = { id = "m", afterReplies = 1 }, replies = {
+            { id = "r1", text = "Older reply" }, { id = "r2", text = "Newer reply" } } }):wait()
+        end }
+      end
       if command[3] == "messages" then
         return reply({ sessionId = "s", truncated = false,
           messages = { { id = "m", timestamp = "2026-01-01T00:00:00Z", text = "Ship it" } } })
       end
-      return reply({ sessionId = "s", lastMessage = { id = "m", afterReplies = 1 }, replies = {
-        { id = "r1", text = "Older reply" }, { id = "r2", text = "Newer reply" } } })
     end
     return old_system(command, options)
   end
@@ -1426,6 +1431,7 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
     view.start({ session_id = "session:test", block_id = "block:source", client_id = "client:local",
       clipboard = true, auto_open_latest = false, summary = false, render_markdown = false })
     eq({ "com.superlogical.terminal.process", "replies" }, calls)
+    eq({ "Codex %<· /work/app", "  Reading the replies…" }, opening) -- Shown while the agent is read.
     assert(vim.wo[0].winbar:find("/work/app", 1, true), vim.wo[0].winbar)
     local marks = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("rex-annotate-picker-last-message"),
       0, -1, { details = true })

@@ -1409,6 +1409,17 @@ function M.refocus_ios(target, block)
   vim.defer_fn(function() check(0) end, 1200)
 end
 
+-- Show at once what is opening. Reading the replies takes longer, and the pane was empty meanwhile.
+local function show_opening(original)
+  local win = vim.api.nvim_get_current_win()
+  local folder = pane_folder(original)
+  vim.api.nvim_win_set_buf(win, scratch({ "", "  Reading the replies…" }))
+  vim.wo[win].winbar = statusline_text(original.agent)
+    .. (folder and " %<· " .. statusline_text((folder:gsub("[%c]", " "))) or "")
+  vim.wo[win].statusline = " Rex Annotate"
+  vim.cmd.redraw()
+end
+
 function M.start(target)
   -- Ask for the replies first: everything below fits in the wait for them.
   local original, request
@@ -1436,6 +1447,7 @@ function M.start(target)
     end
     if type(target.process) ~= "table" then original = detect_agent(target) end
     if original then
+      show_opening(original)
       -- Runs while the request for the replies waits for its answer.
       vim.schedule(function() pcall(markdown.warm_up, target.render_markdown == nil or target.render_markdown) end)
     end
@@ -1520,6 +1532,7 @@ function M.start(target)
     vim.list_extend(error_lines, vim.split(tostring(err), "\n", { plain = true }))
     vim.list_extend(error_lines, { "", "Press q to close. No input was sent." })
     local buf = scratch(error_lines)
+    vim.wo[0].winbar, vim.wo[0].statusline = "", ""
     vim.api.nvim_win_set_buf(0, buf)
     mapping(buf, "n", "q", function() vim.cmd("qa!") end)
   end

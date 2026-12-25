@@ -39,4 +39,12 @@ def serve(session):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1:3] == ["serve", "--session"]:
         sys.exit(serve(sys.argv[3]))
-    sys.exit(main())
+    if "--session" in sys.argv[:-1] and ("codex" in sys.argv or "opencode" in sys.argv):
+        # These ask Rex more than one question, so let one process answer them all.
+        native_scope.rex_connection = native_scope.RexConnection(sys.argv[sys.argv.index("--session") + 1])
+        native_scope.rex_connection.connect()
+    try:
+        sys.exit(main())
+    finally:
+        if native_scope.rex_connection:
+            native_scope.rex_connection.close()
