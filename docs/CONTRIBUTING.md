@@ -44,5 +44,8 @@ If a check fails on `main`, the badge in the [README](../README.md) and the comm
 show it, and GitHub notifies the person who merged, if their Actions notifications
 are on. Fix it in a new pull request before you release.
 
-If you change a pull request's base branch to `main`, the check does not start by
-itself. Push a commit, or close and reopen the pull request.
+The check may not start by itself:
+
+- **First pull request from a fork:** the maintainer may have to approve the run.
+- **Merge conflicts:** resolve them first.
+- **Base branch changed to `main`:** push a commit, or close and reopen the pull request.

@@ -25,7 +25,9 @@ The `Checks` workflow has two jobs:
 
 Pull requests never use a macOS runner. New commits cancel older checks for the same pull request, not checks on `main`.
 
-Linux runs the same `npm test` as macOS. It skips only [`tests/test_macos_only.py`](../tests/test_macos_only.py), which tests macOS `libproc` and `sandbox-exec`. The Homebrew checks also need macOS. If you change process lookup, `sandbox-exec` use, or packaging, run `npm test` on a Mac before you merge, or start a manual run on your branch.
+Linux runs the same `npm test` as macOS. It skips only [`tests/test_macos_only.py`](../tests/test_macos_only.py), which tests macOS `libproc` and `sandbox-exec`. The Homebrew checks also need macOS.
+
+Did you change process lookup, `sandbox-exec` use, or packaging? Run `npm test` on a Mac before you merge. For a branch in this repository, you can start a manual run instead. If you work from a fork and have no Mac, say so in the pull request.
 
 For a manual run, select **Actions → Checks → Run workflow** and choose the branch. The macOS job uses Intel. To use Apple Silicon, select **Run the macOS checks on Apple Silicon instead of Intel**.
 
