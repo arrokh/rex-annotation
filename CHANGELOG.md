@@ -4,7 +4,9 @@
 
 ## 0.2.35
 
+- `Command+Shift+B` opens the bookmarks directly, like `Command+Shift+O` for annotations. `Ctrl+S`, then `b` still works.
 - The Annotate panel shows its full header, with the keys and column names, from the start. **Reading the replies…** stands in the middle, and nothing above it moves when the replies arrive. Your messages and a slow bookmark list open the same way.
+- After **Ctrl+Enter**, in Annotate and in bookmarks, the floating panel minimizes at once and closes 500 ms later. If the message cannot be sent, the panel stays open as before.
 - `Ctrl+U` and `Ctrl+D` move a bookmark, or all selected ones, up or down the list. Every panel keeps that order. A bookmark you edit stays in its place, and new ones go on top. Until you move one, the latest edit still comes first.
 
 ## 0.2.34

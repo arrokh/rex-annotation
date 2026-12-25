@@ -425,9 +425,9 @@ function M.setup(opts)
         window_label = "Bookmarks", view = "annotate_view.lua", mode = "bookmarks" })
     end,
   }
-  -- Match hardware events that identify the physical O key instead of layout text.
+  -- Match hardware events that identify the physical O or B key instead of layout text.
   bind_keys(opts.key, "annotate_open", { "ctrl+s>o", "cmd+shift+o", "cmd+shift+[KeyO]" })
-  bind_keys(opts.bookmarks_key, "bookmarks_open", { "ctrl+s>b" })
+  bind_keys(opts.bookmarks_key, "bookmarks_open", { "ctrl+s>b", "cmd+shift+b", "cmd+shift+[KeyB]" })
   return M
 end
 

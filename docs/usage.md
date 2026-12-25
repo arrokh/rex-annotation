@@ -39,6 +39,8 @@
    labels use muted sage for `Yes`, rose for `No`, and slate blue for other
    comments. Vim’s active selection keeps its own highlight.
 6. Preview with `p`, copy with `y`, insert with `Shift+Enter`, or Send with `Ctrl+Enter`.
+   After a Send, the floating pane minimizes at once and closes 500 ms later. A tab of its
+   own, as on iPad, just closes.
 
 Reply detail styles Markdown headings, lists, quotes, fenced code, simple inline formatting, and pipe tables. In Normal mode, supported inline delimiters and link destinations are hidden for reading. Visual mode reveals them on the active line; annotations still quote the original Markdown.
 
@@ -109,8 +111,8 @@ to the screen you opened the note list from.
 
 ## Shared bookmarks
 
-From any supported coding-agent pane on the same Rex host, press **Ctrl+S,
-then `b`**.
+From any supported coding-agent pane on the same Rex host, press
+**Command+Shift+B** or **Ctrl+S, then `b`**.
 The panel is shared by Pi, Codex CLI, Claude Code/CUX, and other supported agents.
 Opening it does not read the active agent's transcript. Move with `j`/`k`, search with
 `/`, press **Enter** to view, `a` to create, `e` to edit, and `x` then `x` to
@@ -159,7 +161,7 @@ local user and is not synced between hosts.
 
 | Where | Key | Action |
 | --- | --- | --- |
-| Rex bookmark panel | `Ctrl+S`, then `b` | Open shared bookmarks from a supported agent pane |
+| Rex bookmark panel | `Command+Shift+B`, or `Ctrl+S`, then `b` | Open shared bookmarks from a supported agent pane |
 | Bookmark list | `j` / `k`, `/`, Enter | Move, search, and view a bookmark |
 | Bookmark list | `Space`, or `V` and `Space` | Select or unselect one bookmark / a range; Esc clears the selection |
 | Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal (of all selected bookmarks) |

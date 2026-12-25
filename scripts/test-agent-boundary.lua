@@ -186,6 +186,44 @@ _, restored = deliver(atomic_call, function() end, {}, "view") -- Rex refuses: t
 assert(restored == false)
 print("PASS a delivery gives focus back once and never fails because of it")
 
+-- A submitted message then hides the view: only its own floating layer, and never after an insert.
+local order
+local function with_layers(layers, refuses)
+  return function(method, args)
+    if method == "session.view" then return { active_window_id = "w", windows = { { window_id = "w",
+      focused_block_id = "view", layers = layers } } } end
+    if method == "session.focus_block" then order[#order + 1] = "focus"; return {} end
+    if method == "session.set_layer_state" then
+      if refuses then error("bad_request", 0) end
+      order[#order + 1] = args.layer_id .. " " .. args.state
+      return {}
+    end
+    if method == "com.superlogical.terminal.input" then order[#order + 1] = "submit" end
+    if method == "block.event" then order[#order + 1] = args.event.type; return {} end
+    return atomic_call(method, args)
+  end
+end
+local source = { layer_id = "tiled", kind = "tiled", blocks = { "owned-block" },
+  layout = { block_id = "owned-block", rect = { 0, 0, 1, 1 } } }
+local function layer(blocks) return { layer_id = "mine", kind = "floating", blocks = blocks } end
+for _, case in ipairs({
+  { { source, layer({ "view" }) }, false, { "submit", "focus", "mine minimized" }, true },
+  { { source, layer({ "view", "added by you" }) }, false, { "submit", "focus" }, false },
+  { { source, layer({ "another" }) }, false, { "submit", "focus" }, false },
+  { { source, layer({ "view" }) }, true, { "submit", "focus" }, false },
+}) do
+  order = {}
+  local back, hidden = core.send(with_layers(case[1], case[2]), target, original, "payload", nil, nil, nil, "view")
+  assert(back == true and hidden == case[4] and vim.deep_equal(order, case[3]), vim.inspect({ order, back, hidden }))
+end
+order = {}
+core.insert(with_layers({ source, layer({ "view" }) }), target, original, "payload", nil, nil, nil, "view")
+assert(vim.deep_equal(order, { "paste", "focus" }), vim.inspect(order))
+target.separate_tab = true -- A tab of its own closes at once.
+assert(core.minimize(with_layers({ source, layer({ "view" }) }), target, "view") == false)
+target.separate_tab = nil
+print("PASS a submitted message hides only its own floating view, after focus is back")
+
 -- Processes that wait since the view opened. The programs here are stand-ins that log every request.
 local uv, folder = vim.uv, vim.fn.tempname()
 vim.fn.mkdir(folder, "p")

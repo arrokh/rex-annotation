@@ -6,7 +6,7 @@
 
 ## Goal
 
-Press **Ctrl+S, then `b`** in any supported coding-agent pane to open a shared
+Press **Command+Shift+B** or **Ctrl+S, then `b`** in any supported coding-agent pane to open a shared
 bookmarks panel. Reuse the Neovim overlay and familiar list interactions from
 **Ctrl+S, then `o`**, but do not bind the bookmarks to the active agent or
 conversation. Pi, Codex CLI, Claude Code/CUX, and other supported agents on the
@@ -55,7 +55,7 @@ replacing the original file. The store is capped at 16 MiB. Do not use agent aut
 
 ## Implementation seam and checks
 
-Bind the Rex bookmarks action to `ctrl+s>b` and back it with the shared
+Bind the Rex bookmarks action to `ctrl+s>b` and `cmd+shift+b`, and back it with the shared
 store. Keep storage independent of agent-specific reply readers; let the view
 own navigation and editing while the store owns durable records. Verify create,
 read, update, and delete across a process restart; confirm one agent's changes

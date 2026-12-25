@@ -99,7 +99,13 @@ class BookmarkStoreTests(unittest.TestCase):
         ask(op="update", id=ids["B"], title="B", body="Edited", expected_revision=1)
         self.assertEqual([item["id"] for item in ask(op="list")], [item["id"] for item in listed])  # An edit keeps its place.
         ask(op="create", title="New", body="Text")
-        self.assertEqual("".join(item["title"] for item in ask(op="list")), "NewCAB")
+        newest = ask(op="create", title="Newer", body="Text")
+        self.assertEqual("".join(item["title"] for item in newest), "NewerNewCAB")
+        ask(op="update", id=newest[1]["id"], title="New", body="Edited", expected_revision=1)
+        self.assertEqual([item["id"] for item in ask(op="list")], [item["id"] for item in newest])  # Also one never moved.
+        for item in newest[:2]:
+            item = next(now for now in ask(op="list") if now["id"] == item["id"])
+            ask(op="delete", id=item["id"], expected_revision=item["revision"])
         ask(op="delete", id=ids["A"], expected_revision=1)
         self.assertEqual(json.loads(path.read_text())["order"], [ids["C"], ids["B"]])
         self.assertEqual({len(item) for item in json.loads(path.read_text())["bookmarks"]}, {6})  # Older versions read it.

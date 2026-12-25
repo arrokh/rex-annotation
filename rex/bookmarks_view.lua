@@ -247,6 +247,7 @@ function M.open(target, store, services)
 
   local function render_messages(selected_id)
     local lines, count
+    bookmarks, rows = {}, {} -- No key may act on a bookmark that is not on screen.
     lines, message_list, count = message_rows(source)
     show(lines, message_columns, message_hints)
     local folder = type(source.folder) == "string" and source.folder ~= "" and (" · " .. escape_bar(source.folder)) or ""
@@ -268,8 +269,10 @@ function M.open(target, store, services)
       return
     end
     vim.wo[win].winbar = "Bookmark"
-    bookmarks = store.list(function()
+    local waited = false
+    local ok, result = pcall(store.list, function()
       if vim.api.nvim_win_get_buf(win) == buffer then return end -- Keep a list that is already shown.
+      waited = true
       local columns = bookmark_columns({}, vim.api.nvim_win_get_width(win))
       show(table_view.loading_lines(win, bookmark_hints, table_view.row(columns, { "Edited", "Title", "Text" }),
         "Reading your bookmarks…"), columns, bookmark_hints)
@@ -278,6 +281,15 @@ function M.open(target, store, services)
       vim.wo[win].statusline = " Rex Bookmarks · reading… "
       vim.cmd.redraw()
     end)
+    if not ok then
+      if waited or #bookmarks == 0 then -- Do not leave the loading text, your messages, or rows nobody can see.
+        bookmarks, rows = {}, {}
+        show({ "", "", "Could not read the bookmarks. Press 1 to try again." }, nil, bookmark_hints)
+        vim.wo[win].statusline = " Rex Bookmarks "
+      end
+      error(result, 0)
+    end
+    bookmarks = result
     assert(type(bookmarks) == "table", "Bookmark store returned an invalid list")
     local kept = {}
     for _, bookmark in ipairs(bookmarks) do kept[bookmark.id] = marked[bookmark.id] end
@@ -396,10 +408,10 @@ function M.open(target, store, services)
     local function close_detail()
       if vim.api.nvim_buf_is_valid(detail) then vim.api.nvim_buf_delete(detail, { force = true }) end
     end
-    local function back()
+    local back = guarded(function()
       close_detail()
       restore_list(bookmark.id)
-    end
+    end)
     show_detail()
     mapping(detail, "n", "q", back)
     mapping(detail, "n", "<Esc>", back)
@@ -658,7 +670,7 @@ function M.start(target, extra)
     messages = extra and extra.messages,
     folder = extra and extra.folder,
     send = extra and extra.send,
-    quit = function() vim.cmd("qa!") end,
+    quit = extra and extra.quit or function() vim.cmd("qa!") end,
     copy = function(payload)
       core.copy_clipboard(target, payload, {
         unavailable_message = "Clipboard copy is unavailable on this client",

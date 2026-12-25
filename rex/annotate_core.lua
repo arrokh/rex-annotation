@@ -194,6 +194,23 @@ function M.restore_focus(call, target, overlay_block)
   return true
 end
 
+-- Hide the floating layer that holds only overlay_block. Returns whether it is hidden. Its process keeps running.
+function M.minimize(call, target, overlay_block)
+  if target.separate_tab then return false end
+  local view = call("session.view", { session_id = target.session_id })
+  for _, window in ipairs(view.windows or {}) do
+    for _, layer in ipairs(window.layers or {}) do
+      local blocks = layer.blocks or {}
+      local first = type(blocks[1]) == "table" and blocks[1].block_id or blocks[1]
+      if layer.kind == "floating" and #blocks == 1 and first == overlay_block then
+        call("session.set_layer_state", { session_id = target.session_id, layer_id = layer.layer_id, state = "minimized" })
+        return true
+      end
+    end
+  end
+  return false
+end
+
 -- `call` is the Rex API system boundary, not a terminal-output scraper.
 function M.capture(call, target, limit)
   limit = limit or 4 * 1024 * 1024
@@ -311,7 +328,7 @@ function M.steps.paste(call, target, original, payload, submit, overlay)
       },
     })
     if input_ok then
-      return "sent", M.steps.focus(call, target, overlay)
+      return M.steps.leave(call, target, overlay)
     end
     local input_err = tostring(input_result)
     if not (input_err:find("method not found", 1, true) and input_err:find('"input"', 1, true)) then
@@ -338,12 +355,21 @@ function M.steps.enter(call, target, original, overlay)
   local ok, result = pcall(call, "block.event", { session_id = target.session_id, block_id = target.block_id,
     event = { type = "key", payload = { key = "enter" } } })
   assert(ok, "Paste was sent but Enter failed; inspect the draft before retrying. " .. tostring(result))
-  return "sent", M.steps.focus(call, target, overlay)
+  return M.steps.leave(call, target, overlay)
 end
 
 -- Whether focus needs no more work. The delivery is done by now, so a failure here is not its failure.
 function M.steps.focus(call, target, overlay)
   return type(overlay) == "string" and pcall(M.restore_focus, call, target, overlay)
+end
+
+-- After a message was submitted: give focus back, then hide this view. It closes a moment later.
+-- Returns "sent", whether focus needs no more work, and whether the view is hidden.
+function M.steps.leave(call, target, overlay)
+  local focused = M.steps.focus(call, target, overlay)
+  if type(overlay) ~= "string" then return "sent", focused, false end
+  local asked, hidden = pcall(M.minimize, call, target, overlay) -- The message is sent; a failure here is not its failure.
+  return "sent", focused, asked and hidden
 end
 
 local function in_neovim(call)
@@ -362,6 +388,7 @@ local function validated(call, target, original, validate_session)
 end
 
 -- run: how to run a step, such as M.run_step. overlay: see M.steps. Returns whether focus is back.
+-- M.send also returns whether the view is hidden; after a Pi send, the caller still has to leave.
 function M.insert(call, target, original, payload, pi_insert, validate_session, run, overlay)
   text(payload)
   assert(original, "No recognized agent was captured; copy instead")
@@ -387,20 +414,20 @@ function M.send(call, target, original, payload, pi_send, validate_session, run,
   end
   run = run or in_neovim(call)
   validated(call, target, original, validate_session)
-  local state, focused = run("paste", target, original, payload, true, overlay)
-  if state == "sent" then return focused end
+  local state, focused, hidden = run("paste", target, original, payload, true, overlay)
+  if state == "sent" then return focused, hidden end
   if validate_session then
     local valid, failure = pcall(validate_session)
     assert(valid, "Session changed after paste; message was not submitted. Inspect the draft before retrying. " .. tostring(failure))
   end
-  local ok, entered, done = pcall(run, "enter", target, original, overlay)
+  local ok, entered, done, left = pcall(run, "enter", target, original, overlay)
   if not ok then
     if not tostring(entered):find("nspect the draft", 1, true) then
       entered = "Paste was sent but Enter failed; inspect the draft before retrying. " .. tostring(entered)
     end
     error(entered, 0)
   end
-  return done
+  return done, left
 end
 
 -- Every `rex` process takes about 20 ms to start, however little it does. So run all calls of a
@@ -416,9 +443,9 @@ local function call(method, args)
   return result
 end
 local arguments = request.arguments
-local ok, state, focused = pcall(core.steps[request.step], call, unpack(arguments, 1, request.count))
+local ok, state, focused, hidden = pcall(core.steps[request.step], call, unpack(arguments, 1, request.count))
 if not ok then return { ok = false, error = tostring(state) } end
-return { ok = true, state = state, focused = focused == true }
+return { ok = true, state = state, focused = focused == true, hidden = hidden == true }
 ]]
 
 local function step_command(session)
@@ -494,7 +521,7 @@ function M.run_step(call, step, target, ...)
     arguments = arguments, count = count })):wait(40000) -- Above the 5 s limits of all calls in a step together.
   local decoded, answer = pcall(vim.json.decode, result.stdout or "")
   if result.code == 0 and decoded and type(answer) == "table" then
-    if answer.ok == true then return answer.state, answer.focused end
+    if answer.ok == true then return answer.state, answer.focused, answer.hidden end
     if answer.ok == false then error(answer.error, 0) end
   end
   -- Only a step that certainly did not start may run again.

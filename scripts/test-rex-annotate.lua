@@ -1331,6 +1331,45 @@ test("Ctrl+U and Ctrl+D move bookmarks, and the cursor and the selection follow 
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
 end)
 
+test("a slow bookmark list that fails leaves no loading text and no hidden rows", function()
+  vim.cmd("only")
+  local fails, deleted, sent = false, 0, 0
+  local record = { id = "b1", title = "First", body = "text", revision = 1 }
+  local panel = dofile(root .. "bookmarks_view.lua").open({ clipboard = false }, {
+    list = function(on_wait)
+      if fails then on_wait(); error("Bookmark storage timed out", 0) end
+      return { record }
+    end,
+    delete = function() deleted = deleted + 1 end,
+  }, { quit = function() end, send = function() sent = sent + 1 end,
+    messages = function() return { messages = { { id = "m", timestamp = "", text = "Typed" } } } end })
+  local function press(keys) vim.fn.feedkeys(vim.keycode(keys), "xt") end
+  local old_notify, messages = vim.notify, {}
+  vim.notify = function(message) messages[#messages + 1] = message end
+  local ok, err = pcall(function()
+    press("<CR>")
+    fails = true
+    press("q")
+    assert(table.concat(messages, "\n"):find("timed out", 1, true), vim.inspect(messages))
+    eq({ "", "Could not read the bookmarks. Press 1 to try again." }, vim.api.nvim_buf_get_lines(0, 1, -1, false))
+    assert(not vim.wo[0].statusline:find("reading", 1, true))
+    press("xx")
+    eq(0, deleted)
+    press("2")
+    assert(vim.api.nvim_get_current_line():find("Typed", 1, true))
+    press("1") -- It fails over your messages too.
+    eq("Could not read the bookmarks. Press 1 to try again.", vim.api.nvim_get_current_line())
+    press("<C-CR>")
+    eq(0, sent)
+    fails = false
+    press("1")
+    assert(vim.api.nvim_get_current_line():find("First", 1, true))
+  end)
+  vim.notify = old_notify
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+  assert(ok, err)
+end)
+
 test("a list or reply that is still being read already has the header it keeps", function()
   local old_system, old_state = vim.system, vim.env.XDG_STATE_HOME
   vim.env.XDG_STATE_HOME = vim.fn.tempname()
@@ -1969,6 +2008,8 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   assert(bookmarks_action)
   eq("annotate_open", bindings["cmd+shift+o"])
   eq("annotate_open", bindings["cmd+shift+[KeyO]"])
+  eq("bookmarks_open", bindings["cmd+shift+b"])
+  eq("bookmarks_open", bindings["cmd+shift+[KeyB]"])
   eq(nil, bindings["ctrl+s>shift+o"])
   bookmarks_action.run({ session_id = "session:test", block_id = "block:source", client_id = "client:local" }, {})
   eq("Bookmarks: block:source", created.layout.block.label)
@@ -2774,6 +2815,8 @@ test("direct dofile registers actions and defaults while Amber init defers until
   eq("annotate_open", bindings["ctrl+h>r"])
   eq(nil, bindings["ctrl+s>o"])
   eq(nil, bindings["ctrl+s>b"])
+  eq(nil, bindings["cmd+shift+b"])
+  eq(nil, bindings["cmd+shift+[KeyB]"])
   _G.rex = nil
 end)
 

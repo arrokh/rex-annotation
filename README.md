@@ -12,7 +12,7 @@ Rex Annotation is a keyboard-first plugin for [Rex](https://www.superlogical.com
 on **macOS**. It opens a Neovim annotation pane with a self-contained theme and
 supports **Antigravity (`agy`), OpenCode (`opencode`), Pi, Codex CLI, and Claude Code (including CUX)**.
 Other terminal panes support copy-only annotation.
-A shared local bookmarks panel is also available with **Ctrl+S, then b**.
+A shared local bookmarks panel is also available with **Command+Shift+B** or **Ctrl+S, then b**.
 
 [Quick start](#quick-start) · [Amber setup](#amber-plugin-manager) · [Usage](docs/usage.md) · [Troubleshooting](docs/setup.md#common-fixes) · [All docs](docs/README.md)
 
