@@ -36,7 +36,10 @@ can push to `main` directly, force-push it, or delete it. This includes the main
 
 1. **Tests (Linux)** must pass on the pull request, and the branch must be up to
    date with `main`. Nobody can bypass this check.
-2. The maintainer merges the pull request.
+2. The maintainer merges the pull request. GitHub shows it as blocked even when the
+   check is green, because only the maintainer may update `main`. The maintainer
+   selects the option to bypass rules, or runs `gh pr merge --admin`. This does not
+   bypass the Linux check, which has its own rule without exceptions.
 3. GitHub runs the Linux tests again on `main`, then the full macOS tests and the
    Homebrew checks. See [checks on GitHub](development.md#checks-on-github).
 
