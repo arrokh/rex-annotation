@@ -18,6 +18,9 @@ same Rex host see the same list.
   **Enter** to view, and `q`/Esc to return or close.
 - Press `a` to create, `e` to edit, and `x` then `x` to confirm deletion. Show
   an `a` create hint in the empty state.
+- `Space` selects bookmarks. **Ctrl+Enter** then sends them as one message, in
+  list order with a blank line between them, and `x` then `x` removes them. One
+  store request removes them all, or none if any changed in another panel.
 - Keep the existing overlay placement, focus restoration, and Mac/iOS behavior.
   The panel is usable without reading the current agent transcript.
 - Tab `2` lists the latest 25 messages you typed in the current pane's

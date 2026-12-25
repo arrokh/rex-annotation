@@ -212,7 +212,9 @@ export async function startBridge(getContext, options) {
           } else {
             const combined = ctx.ui.getEditorText() + payload;
             ctx.ui.setEditorText(combined); // Editor API, not keystrokes or sendUserMessage: never submits.
-            if (ctx.ui.getEditorText() !== combined) throw new Error('Editor changed inserted text; inspect draft before retrying');
+            const shown = ctx.ui.getEditorText();
+            // Pi's editor stores a tab as four spaces.
+            if (shown !== combined && shown !== combined.replaceAll('\t', '    ')) throw new Error('Editor changed inserted text; inspect draft before retrying');
             ctx.ui.notify?.('Annotations inserted into the draft (not submitted).', 'info');
             socket.end(JSON.stringify({ ok: true, pid, sessionId }));
           }

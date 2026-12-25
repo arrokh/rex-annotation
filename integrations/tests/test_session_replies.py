@@ -920,6 +920,53 @@ class SessionRepliesTests(unittest.TestCase):
             self.assertEqual([item["text"] for item in result["messages"]], ["secret user prompt"])
             self.assertFalse(result["truncated"])
 
+    def test_serve_answers_each_request_like_a_process_of_its_own(self):
+        path = self.transcript_copy("claude_session.jsonl")
+        self.register("claude", path)
+        script = str(Path(replies.__file__).with_name("run_session_replies.py"))
+        environment = dict(os.environ, PATH="/nonexistent")  # No Rex and no Claude: only this process answers.
+        common = ["--agent", "claude", "--pid", str(os.getpid()), "--session", "rex-session", "--block", "b1"]
+        requests = [["replies", *common], ["replies", *common[:-1], "other-pane"], ["bad"], ["replies", *common]]
+        def run(arguments, text=""):
+            return subprocess.run([sys.executable, script, *arguments], input=text, text=True, capture_output=True,
+                                  env=environment, timeout=30)
+        served = run(["serve", "--session", "rex-session"], "".join(json.dumps(item) + "\n" for item in requests))
+        self.assertEqual((served.returncode, served.stderr), (0, ""))
+        answers = [line.split(" ", 1) for line in served.stdout.splitlines()]
+        self.assertEqual([int(status) for status, _ in answers], [0, 1, 2, 0])
+        for request, (status, text) in zip(requests, answers):
+            alone = run(request)
+            self.assertEqual(alone.returncode, int(status))
+            self.assertEqual(json.loads(text), json.loads(alone.stdout) if status == "0" else alone.stderr)
+        self.assertEqual(run(["serve", "--session", "rex-session"]).stdout, "")
+
+    def test_a_read_started_from_an_outdated_binding_is_not_used(self):
+        """The pane had one conversation when it was last bound, and the checks now find another."""
+        def record(name):
+            return {"transcript_path": self.temporary.name + "/" + name, "conversation_id": name,
+                    "rex_session": "rex-session", "rex_block": "b1", "agent": "codex"}
+        bound, shown = record("bound"), record("shown")
+        for item in (bound, shown):
+            Path(item["transcript_path"]).write_text("")
+        for broken in (False, True):
+            read = []
+            def conversation(_agent, _path, name, *_args, **_options):
+                read.append(name)
+                if broken and name == "bound":
+                    raise replies.ReplyError("the old transcript is damaged")
+                return [{"id": name, "timestamp": "", "text": name}], [], None, False
+            common = ["--agent", "codex", "--pid", str(os.getpid()), "--session", "rex-session", "--block", "b1"]
+            with self.subTest(broken=broken), \
+                 mock.patch.object(replies, "_current_binding", side_effect=lambda *_: (Path("x"), bound)), \
+                 mock.patch.object(replies, "_current_or_recover_binding", return_value=(Path("x"), shown)), \
+                 mock.patch.object(replies, "_ensure_binding_unchanged"), \
+                 mock.patch.object(replies, "_read_conversation", side_effect=conversation):
+                status, stdout, stderr = self.run_cli(["replies", *common])
+                self.assertEqual((status, stderr), (0, ""))
+                self.assertEqual(json.loads(stdout)["sessionId"], "shown")
+                self.assertEqual([item["text"] for item in json.loads(stdout)["replies"]], ["shown"])
+                self.assertEqual(sorted(read), ["bound", "shown"])  # It did start early, and was dropped.
+
 
 if __name__ == "__main__":
     unittest.main()

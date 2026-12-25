@@ -150,6 +150,36 @@ class NativeScopeTests(unittest.TestCase):
         with mock.patch.object(native_scope, "REX_CLI_TIMEOUT_SECONDS", 0), self.assertRaises(ReplyTimeout):
             native_scope._run_rex_query(["whoami"])
 
+    def test_one_rex_connection_answers_many_questions_and_gives_up_safely(self):
+        self.write_rex("""
+import json, os, sys, time
+if "do" not in sys.argv:
+    print(json.dumps({"from": "its own process"})); sys.exit()
+for line in sys.stdin:
+    ask = json.loads(line)
+    if ask["block"] == "gone": sys.exit()
+    if ask["block"] == "stalled": time.sleep(5)
+    print(json.dumps({"ok": ask["block"] != "refused", "result": {"from": os.getpid(), "asked": ask["method"]}}), flush=True)
+""")
+        connection = native_scope.RexConnection("session")
+        self.addCleanup(connection.close)
+        with mock.patch.object(native_scope, "rex_connection", connection):
+            own = {"from": "its own process"}
+            self.assertEqual(native_scope._run_rex_process("session", "block"), own)  # Not connected yet.
+            connection.connect()
+            first = native_scope._run_rex_process("session", "block")
+            self.assertEqual(first["asked"], "process")
+            self.assertEqual(native_scope._run_rex_title("session", "block"), {"from": first["from"], "asked": "title"})
+            self.assertEqual(native_scope._run_rex_process("other-session", "block"), own)
+            for block in ("refused", "gone"):  # Ask again in a new process, and connect again later.
+                self.assertEqual(native_scope._run_rex_process("session", block), own)
+                self.assertIsNone(connection.process)
+                connection.connect()
+                self.assertNotEqual(native_scope._run_rex_process("session", "block")["from"], first["from"])
+            with mock.patch.object(native_scope, "REX_TIMEOUT_SECONDS", .2), self.assertRaises(ReplyTimeout):
+                native_scope._run_rex_process("session", "stalled")
+            self.assertIsNone(connection.process)  # A late answer must not reach the next question.
+
     def test_query_rejects_malformed_oversized_and_stalled_output(self):
         for body, message in (("print('not-json')", "malformed"),
                               ("print('x' * 65537)", "oversized"),
@@ -187,6 +217,24 @@ class NativeScopeTests(unittest.TestCase):
                 child.wait(timeout=3)
                 child.stdout.close()
                 child.stderr.close()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS libproc test")
+    def test_darwin_open_files_are_listed_without_lsof_even_when_there_are_many(self):
+        paths = []
+        for index in range(300):
+            path = self.directory / "file-{}".format(index)
+            path.write_text("")
+            paths.append(str(path.resolve()))
+        child = subprocess.Popen([sys.executable, "-c", "import sys,time;f=[open(p) for p in sys.argv[1:]];print('ready',flush=True);time.sleep(10)",
+                                  *paths], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            self.assertLessEqual(set(paths), set(native_scope._darwin_open_files(child.pid)))
+        finally:
+            child.terminate()
+            child.wait(timeout=3)
+            child.stdout.close()
+        self.assertIsNone(native_scope._darwin_open_files(child.pid), "an exited process has no list")
 
     def test_real_owned_child_can_verify_its_parent_without_ps(self):
         parent = os.getpid()

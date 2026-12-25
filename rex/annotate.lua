@@ -161,8 +161,18 @@ local function local_target(ctx)
       server_block_id = ctx.block_id, pane_from = pane_from,
     }
   end
+  -- What runs in the pane now. The view needs it first, and asking from there takes a new process.
+  local asked, process = pcall(rex.call, "com.superlogical.terminal.process",
+    { session_id = ctx.session_id, block_id = block_id, args = {} })
+  local foreground = asked and type(process) == "table" and process.foreground
+  if type(foreground) == "table" then
+    process = { last_exit = process.last_exit, foreground = { pid = foreground.pid, path = foreground.path,
+      script = foreground.script, argv0 = foreground.argv0, name = foreground.name, cwd = foreground.cwd } }
+  else
+    process = nil -- The view asks.
+  end
   return {
-    session_id = ctx.session_id, block_id = block_id,
+    session_id = ctx.session_id, block_id = block_id, process = process,
     window_id = source.window_id, client_id = ctx.client_id,
     clipboard = local_mac or remote_mac, separate_tab = ios and not ios_overlay, ios = ios,
     debug = debug_record,
@@ -175,7 +185,15 @@ local function local_target(ctx)
   }
 end
 
+local found_programs = {}
+
+-- Looking a program up starts four processes, so remember the answer while its file exists.
 local function executable(name)
+  local known = found_programs[name] and io.open(found_programs[name], "r")
+  if known then
+    known:close()
+    return found_programs[name]
+  end
   local candidates = { "/opt/homebrew/bin/" .. name, "/usr/local/bin/" .. name, "/usr/bin/" .. name }
   local login_found = rex.exec({ "zsh", "-l", "-c", 'command -v "$1"', "rex-annotate-which", name }, { timeout = 3 })
   local login_resolved = login_found and login_found.ok and (login_found.stdout or ""):match("^(/[^\r\n]+)")
@@ -185,7 +203,10 @@ local function executable(name)
   if resolved then table.insert(candidates, 1, resolved) end
   for _, candidate in ipairs(candidates) do
     local result = rex.exec({ candidate, "--version" }, { timeout = 3 })
-    if result and result.ok then return candidate end
+    if result and result.ok then
+      found_programs[name] = candidate
+      return candidate
+    end
   end
   error(name .. " is unavailable; install it on PATH or with Homebrew", 0)
 end

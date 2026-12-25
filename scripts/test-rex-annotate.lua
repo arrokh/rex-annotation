@@ -1204,6 +1204,101 @@ test("Ctrl+Enter sends the selected bookmark from the list or its detail, and ke
   vim.api.nvim_buf_delete(panel.buffer, { force = true })
 end)
 
+test("several selected bookmarks are sent as one message or removed together", function()
+  vim.cmd("only")
+  local view = dofile(root .. "bookmarks_view.lua")
+  local records = {}
+  for index, title in ipairs({ "First", "Second", "Third", "Fourth" }) do
+    records[index] = { id = "b" .. index, title = title, body = "text " .. index, revision = index }
+  end
+  local sent, removed, quits, failure, notices = {}, {}, 0, nil, {}
+  local panel = view.open({ clipboard = false }, {
+    list = function() return vim.deepcopy(records) end,
+    delete = function(id) removed[#removed + 1] = { id } end,
+    delete_many = function(chosen)
+      if failure then error(failure, 0) end
+      removed[#removed + 1] = vim.tbl_map(function(item) return { item.id, item.revision } end, chosen)
+      records = vim.tbl_filter(function(record)
+        return not vim.iter(chosen):any(function(item) return item.id == record.id end)
+      end, records)
+    end,
+  }, {
+    quit = function() quits = quits + 1 end,
+    send = function(payload)
+      if failure then error(failure, 0) end
+      sent[#sent + 1] = payload
+    end,
+    messages = function() return { messages = { { id = "m", timestamp = "", text = "Typed" } } } end,
+  })
+  local function press(keys) vim.fn.feedkeys(vim.keycode(keys), "xt") end
+  local function selected()
+    local result = {}
+    local namespace = vim.api.nvim_get_namespaces()["rex-bookmarks-selected"]
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(panel.buffer, namespace, 0, -1, {})) do
+      result[#result + 1] = mark[2] + 1
+    end
+    return result
+  end
+  local function row() return vim.api.nvim_win_get_cursor(0)[1] end
+
+  -- Space selects and moves down; the order of the list decides, not the order of the keys.
+  vim.api.nvim_win_set_cursor(0, { 5, 0 })
+  press("<Space>")
+  eq(6, row())
+  press("gg3G<Space>")
+  eq({ 3, 5 }, selected())
+  assert(vim.wo[0].statusline:find("4 items · 2 selected", 1, true), vim.wo[0].statusline)
+  failure = "Destination process changed"
+  press("<C-CR>")
+  eq({ 0, { 3, 5 } }, { quits, selected() }) -- A failed send keeps the selection.
+  failure = nil
+  press("<C-CR>")
+  eq({ "text 1\n\ntext 3" }, sent)
+  eq(1, quits)
+
+  -- A refresh and the other tab keep the selection; a bookmark that is gone leaves it.
+  press("2")
+  eq({}, selected())
+  local original_notify = vim.notify
+  vim.notify = function(message) notices[#notices + 1] = message end
+  press("3G<Space>")
+  vim.notify = original_notify
+  assert(notices[1]:find("Press 1", 1, true), vim.inspect(notices))
+  table.remove(records, 1)
+  press("1")
+  eq({ 4 }, selected())
+  press("4G<Space>")
+  eq({}, selected())
+
+  -- In visual mode Space takes the range, and again gives it up.
+  press("3GVj<Space>")
+  eq({ 3, 4 }, selected())
+  eq("n", vim.api.nvim_get_mode().mode)
+  press("3GVj<Space>")
+  eq({}, selected())
+  press("GVk<Space>")
+  eq({ 4, 5 }, selected())
+  press("<Esc>") -- First clears the selection, then closes.
+  eq({ {}, 1 }, { selected(), quits })
+  press("<Esc>")
+  eq(2, quits)
+
+  local original_getchar = vim.fn.getcharstr
+  local answer = "q"
+  vim.fn.getcharstr = function() return answer end
+  press("3GVjx")
+  eq({ {}, { 3, 4 } }, { removed, selected() }) -- Cancelled: nothing is removed.
+  answer = "x"
+  press("x")
+  vim.fn.getcharstr = original_getchar
+  eq({ { { "b2", 2 }, { "b3", 3 } } }, removed)
+  eq({}, selected())
+  assert(vim.api.nvim_buf_get_lines(panel.buffer, 2, -1, false)[1]:find("Fourth", 1, true))
+  press("3GV<C-CR>")
+  eq({ "text 1\n\ntext 3", "text 4" }, sent) -- One bookmark is sent unchanged.
+  vim.api.nvim_buf_delete(panel.buffer, { force = true })
+end)
+
 test("sending a bookmark targets the pane's current agent and conversation", function()
   local view = dofile(root .. "annotate_view.lua")
   local target = { session_id = "session:test", block_id = "block:source" }
@@ -1211,13 +1306,20 @@ test("sending a bookmark targets the pane's current agent and conversation", fun
   local process, sessions, calls, inputs
   vim.system = function(command, options)
     local value
-    if command[1] == "rex" then
-      local method, args = command[6], vim.json.decode(options.stdin)
+    local function rex_call(method, args)
       eq("block:source", args.block_id)
       calls[#calls + 1] = method:match("[^.]+$")
-      if calls[#calls] == "process" then value = process
-      elseif calls[#calls] == "modes" then value = { modes = { { number = 2004, ansi = false, set = true } } }
-      else inputs[#inputs + 1] = args.args; value = {} end
+      if calls[#calls] == "process" then return process end
+      if calls[#calls] == "modes" then return { modes = { { number = 2004, ansi = false, set = true } } } end
+      inputs[#inputs + 1] = args.args
+      return {}
+    end
+    if command[1] == "rex" and command[4] == "do" then
+      local request = vim.json.decode(options.stdin, { luanil = { object = true, array = true } })
+      value = setfenv(assert(loadstring(command[8])), { dofile = dofile, pcall = pcall, error = error,
+        tostring = tostring, unpack = unpack, rex = { args = request, call = rex_call } })()
+    elseif command[1] == "rex" then
+      value = rex_call(command[6], vim.json.decode(options.stdin))
     else
       eq("replies", command[3]) -- Works before a new conversation has a transcript.
       calls[#calls + 1] = "replies"
@@ -1246,13 +1348,57 @@ test("sending a bookmark targets the pane's current agent and conversation", fun
   assert(ok, err)
 end)
 
+test("sending a bookmark to Pi checks its process right before the one send", function()
+  local view = dofile(root .. "annotate_view.lua")
+  local uv, pid = vim.uv, vim.uv.os_getpid()
+  local folder = "/tmp/rex-annotate-pi-" .. uv.getuid()
+  uv.fs_mkdir(folder, 448)
+  local path = folder .. "/" .. pid .. ".sock"
+  local server, events, foreground = uv.new_pipe(false), {}, nil
+  assert(server:bind(path))
+  uv.fs_chmod(path, 384)
+  server:listen(8, function()
+    local client = uv.new_pipe(false)
+    server:accept(client)
+    client:read_start(function(_, chunk)
+      if not chunk then return end
+      local request = vim.json.decode(chunk)
+      events[#events + 1] = request.op == "send" and "send " .. request.sessionId .. " " .. request.text or request.op
+      client:write(vim.json.encode({ ok = true, pid = pid, sessionId = "conversation" }), function() client:close() end)
+    end)
+  end)
+  local pi = { pid = pid, path = "/opt/node", argv0 = "pi" }
+  local old_system = vim.system
+  vim.system = function(command)
+    eq("com.superlogical.terminal.process", command[6])
+    events[#events + 1] = "process"
+    return { wait = function() return { code = 0, stdout = vim.json.encode({ foreground = foreground }) } end }
+  end
+  local ok, err = pcall(function()
+    local target = { session_id = "session:test", block_id = "block:source", process = { foreground = pi } }
+    foreground = pi
+    view.send_bookmark(target, "Check errors.")
+    eq({ "status", "process", "send conversation Check errors." }, events)
+    events, foreground = {}, { pid = pid, path = "/bin/zsh" } -- Pi has left the pane but still runs.
+    assert(not pcall(view.send_bookmark, target, "text"))
+    eq({ "status", "process" }, events)
+    events, foreground, target.process = {}, pi, nil -- The open action could not see the process.
+    view.send_bookmark(target, "text")
+    eq({ "process", "status", "process", "send conversation text" }, events)
+  end)
+  vim.system = old_system
+  server:close()
+  uv.fs_unlink(path)
+  assert(ok, err)
+end)
+
 test("startup passes the pane's folder and last message to the picker, and tab 2 reads the same agent", function()
   local state = vim.fn.tempname()
   local old_data_home, old_system = vim.env.XDG_DATA_HOME, vim.system
   local previous = {}
   for _, item in ipairs(vim.api.nvim_get_autocmds({ event = "VimLeavePre" })) do previous[item.id] = true end
   vim.env.XDG_DATA_HOME = state
-  local calls = {}
+  local calls, opening = {}, nil
   vim.system = function(command, options)
     local function reply(value)
       return { wait = function() return { code = 0, stdout = vim.json.encode(value) } end }
@@ -1266,12 +1412,17 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
     end
     if command[1] == "python3" and command[2]:find("session_replies.py", 1, true) then
       calls[#calls + 1] = command[3]
+      if command[3] == "replies" then
+        return { wait = function()
+          opening = { vim.wo[0].winbar, vim.api.nvim_buf_get_lines(0, 0, -1, false)[2] }
+          return reply({ sessionId = "s", lastMessage = { id = "m", afterReplies = 1 }, replies = {
+            { id = "r1", text = "Older reply" }, { id = "r2", text = "Newer reply" } } }):wait()
+        end }
+      end
       if command[3] == "messages" then
         return reply({ sessionId = "s", truncated = false,
           messages = { { id = "m", timestamp = "2026-01-01T00:00:00Z", text = "Ship it" } } })
       end
-      return reply({ sessionId = "s", lastMessage = { id = "m", afterReplies = 1 }, replies = {
-        { id = "r1", text = "Older reply" }, { id = "r2", text = "Newer reply" } } })
     end
     return old_system(command, options)
   end
@@ -1280,6 +1431,7 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
     view.start({ session_id = "session:test", block_id = "block:source", client_id = "client:local",
       clipboard = true, auto_open_latest = false, summary = false, render_markdown = false })
     eq({ "com.superlogical.terminal.process", "replies" }, calls)
+    eq({ "Codex %<· /work/app", "  Reading the replies…" }, opening) -- Shown while the agent is read.
     assert(vim.wo[0].winbar:find("/work/app", 1, true), vim.wo[0].winbar)
     local marks = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("rex-annotate-picker-last-message"),
       0, -1, { details = true })
@@ -1293,6 +1445,27 @@ test("startup passes the pane's folder and last message to the picker, and tab 2
     view.start({ mode = "bookmarks", session_id = "session:test", block_id = "block:source",
       client_id = "client:local", clipboard = true })
     eq({}, calls) -- Bookmarks open without reading the agent.
+    vim.api.nvim_buf_delete(vim.api.nvim_get_current_buf(), { force = true })
+
+    -- The open action already saw the process, so the view reads the replies at once.
+    local process = { foreground = { pid = 4242, path = "/opt/homebrew/bin/codex", cwd = "/work/app" } }
+    view.start({ session_id = "session:test", block_id = "block:source", client_id = "client:local",
+      clipboard = true, auto_open_latest = false, summary = false, render_markdown = false, process = process })
+    eq({ "replies" }, calls)
+    assert(vim.wo[0].winbar:find("/work/app", 1, true), vim.wo[0].winbar)
+    -- Messages still check the pane first: a guess about another process is thrown away.
+    calls = {}
+    eq("Ship it", view.load_messages({ session_id = "session:test", block_id = "block:source", process = process }).messages[1].text)
+    eq({ "messages", "com.superlogical.terminal.process" }, calls)
+    calls, process.foreground.pid = {}, 1
+    eq("Ship it", view.load_messages({ session_id = "session:test", block_id = "block:source", process = process }).messages[1].text)
+    eq({ "messages", "com.superlogical.terminal.process", "messages" }, calls)
+
+    vim.cmd("only")
+    calls = {}
+    view.start({ mode = "bookmarks", session_id = "session:test", block_id = "block:source",
+      client_id = "client:local", clipboard = true })
+    eq({}, calls)
     local opened = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
     assert(opened:find("No bookmarks yet", 1, true), opened)
     vim.fn.feedkeys("2", "xt")
@@ -2076,6 +2249,7 @@ test("reply picker shows a live preview split that follows cursor movement and c
   eq({ "## Newest", "Body of newest reply" }, vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false))
   vim.fn.feedkeys("j", "xt")
   vim.cmd("doautocmd CursorMoved")
+  preview_buf = vim.api.nvim_win_get_buf(wins[2]) -- Each reply keeps its own drawn buffer.
   eq({ "## Older", "Body of older reply" }, vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false))
   local session = picker.select(3)
   eq(2, #vim.api.nvim_tabpage_list_wins(0)) -- header + reply view, preview split closed
@@ -2513,6 +2687,125 @@ test("direct dofile registers actions and defaults while Amber init defers until
   eq(nil, bindings["ctrl+s>o"])
   eq(nil, bindings["ctrl+s>b"])
   _G.rex = nil
+end)
+
+test("replies drawn ahead look like replies drawn on the spot, and reopen without old state", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  local text = "# Title\n\n| a | long cell |\n| --- | --- |\n| 1 | " .. ("word "):rep(12) .. "|\n\n```lua\nlocal x = 1\n```\n- `code`"
+  local names = {}
+  for name, info in pairs(vim.api.nvim_get_all_options_info()) do
+    if info.scope == "win" then names[#names + 1] = name end
+  end
+  local function look(win)
+    local buf = vim.api.nvim_win_get_buf(win)
+    local marks = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })) do
+      mark[1] = 0 -- IDs depend on how often a mark was drawn.
+      marks[#marks + 1] = vim.inspect(mark)
+    end
+    table.sort(marks)
+    local options = {}
+    for _, name in ipairs(names) do options[name] = vim.wo[win][name] end
+    return { lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false), marks = marks, options = options,
+      cursor = vim.api.nvim_win_get_cursor(win), modifiable = vim.bo[buf].modifiable }
+  end
+  local function preview_of(picker)
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.api.nvim_win_get_buf(win) ~= picker.picker then return win end
+    end
+  end
+  for _, render in ipairs({ false, true }) do
+    local looks = {}
+    for _, wait in ipairs({ 30, 600 }) do -- Before drawing ahead starts, and after it is done.
+      vim.cmd("only")
+      local picker = view.pick_replies({ { id = "a", text = text }, { id = "b", text = "newest" } },
+        { block_id = "b", render_markdown = render }, { quit = function() end }, "Pi")
+      vim.wait(wait, function() return false end, 5)
+      eq(2, #vim.api.nvim_list_wins()) -- No drawing window stays behind.
+      vim.api.nvim_win_set_cursor(0, { 4, 0 })
+      vim.cmd("doautocmd CursorMoved")
+      vim.wait(30, function() return false end, 5)
+      local seen = { preview = look(preview_of(picker)) }
+      local session = picker.select(4)
+      vim.wait(30, function() return false end, 5)
+      seen.detail = look(0)
+      vim.api.nvim_win_set_cursor(0, { 5, 2 })
+      assert(session:close(false, true))
+      vim.wait(wait, function() return false end, 5)
+      session = picker.select(4)
+      vim.wait(30, function() return false end, 5)
+      eq({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+      seen.reopened = look(0)
+      assert(session:close(false, true))
+      looks[#looks + 1] = seen
+      vim.cmd("only")
+      vim.api.nvim_buf_delete(picker.picker, { force = true })
+      vim.wait(30, function() return false end, 5)
+    end
+    eq(looks[1], looks[2])
+  end
+end)
+
+test("saved bookmarks open without Python, equal its list, and leave anything unusual to it", function()
+  local old_data_home, old_system = vim.env.XDG_DATA_HOME, vim.system
+  local state = vim.fn.tempname()
+  vim.fn.mkdir(state, "p")
+  vim.env.XDG_DATA_HOME = state
+  local path = state .. "/rex-annotation/bookmarks.json"
+  local function store(value)
+    local result = old_system({ "python3", root .. "../integrations/bookmark_store.py" },
+      { stdin = vim.json.encode(value), text = true }):wait()
+    return result.code == 0 and vim.json.decode(result.stdout) or nil
+  end
+  local ok, err = pcall(function()
+    local bookmarks_view = dofile(root .. "bookmarks_view.lua")
+    eq(nil, bookmarks_view.read_saved()) -- No file yet.
+    local first = store({ op = "create", title = "First – ünï", body = "One\n\ttab" }).bookmark
+    store({ op = "create", title = "Second", body = "Two" })
+    store({ op = "update", id = first.id, title = "Third", body = "One", expected_revision = 1 })
+    eq(store({ op = "list" }).bookmarks, bookmarks_view.read_saved())
+
+    vim.system = function() error("Python started") end
+    vim.cmd("only")
+    local panel = bookmarks_view.start({ clipboard = false }, {})
+    local function titles() return table.concat(vim.api.nvim_buf_get_lines(panel.buffer, 2, -1, false), "\n") end
+    assert(titles():find("Third.*Second"), titles())
+    store({ op = "create", title = "Fourth", body = "Four" }) -- Another panel.
+    panel.refresh()
+    assert(titles():find("Fourth.*Third.*Second"), titles())
+    vim.api.nvim_buf_delete(panel.buffer, { force = true })
+    vim.system = old_system
+
+    local good = table.concat(vim.fn.readfile(path), "\n")
+    local function saved(text)
+      vim.fn.writefile(vim.split(text, "\n", { plain = true }), path)
+      vim.uv.fs_chmod(path, 384)
+      return bookmarks_view.read_saved()
+    end
+    assert(saved(good))
+    for _, change in ipairs({ { '"version": 1', '"version": 2' }, { '"revision": 1', '"revision": 0' },
+      { '"revision": 1', '"revision": 1.5' }, { '"title": "Second"', '"title": " "' },
+      { '"title": "Second"', '"title": "a\\tb"' }, { '"body": "Two"', '"body": "a\\u0007b"' },
+      { '"body": "Two"', '"body": "Two", "extra": 1' }, { '"body": "Two"', '"body": null' },
+      { '"updated_at": "', '"updated_at": "x' }, { '"id": "', '"id": "x' }, { "^{", "" } }) do
+      local text, count = good:gsub(change[1], (change[2]:gsub("%%", "%%%%")), 1)
+      eq(1, count)
+      eq(nil, saved(text))
+      eq(nil, store({ op = "list" })) -- Python refuses it too, and says why.
+    end
+    assert(saved(good))
+    vim.uv.fs_chmod(path, 420) -- Python makes it private again.
+    eq(nil, bookmarks_view.read_saved())
+    store({ op = "list" })
+    assert(bookmarks_view.read_saved())
+    vim.uv.fs_rename(path, path .. ".real")
+    vim.uv.fs_symlink(path .. ".real", path)
+    eq(nil, bookmarks_view.read_saved())
+  end)
+  vim.system, vim.env.XDG_DATA_HOME = old_system, old_data_home
+  vim.fn.delete(state, "rf")
+  assert(ok, err)
 end)
 
 print("PASS " .. passed .. " Rex annotation tests")

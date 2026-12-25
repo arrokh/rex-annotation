@@ -125,6 +125,11 @@ and submits it at once, like Send in Annotate, then closes the panel. If it
 fails, the panel stays open and the status line shows the reason; see
 [When delivery fails](#when-delivery-fails).
 
+Press `Space` to select more than one bookmark, or `V`, move, and `Space` for a
+range. **Ctrl+Enter** in the list then sends all of them as one message, from the
+top of the list to the bottom with a blank line between them. `x` then `x` removes
+them together. Press Esc to clear the selection.
+
 Press `2` to list the latest 25 messages you typed in the current pane's
 conversation, newest first; press `1` to return to bookmarks. Only `2` reads the agent's
 transcript, each time you show the list. Select a message and press **Enter**: confirm or
@@ -152,9 +157,10 @@ local user and is not synced between hosts.
 | --- | --- | --- |
 | Rex bookmark panel | `Ctrl+S`, then `b` | Open shared bookmarks from a supported agent pane |
 | Bookmark list | `j` / `k`, `/`, Enter | Move, search, and view a bookmark |
-| Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal |
+| Bookmark list | `Space`, or `V` and `Space` | Select or unselect one bookmark / a range; Esc clears the selection |
+| Bookmark list | `a`, `e`, `x` then `x` | Create, edit, or confirm removal (of all selected bookmarks) |
 | Bookmark list | `1` / `2` | Show bookmarks / the messages you typed in this pane |
-| Bookmark list and detail | `Ctrl+Enter` | Send the bookmark immediately to the agent in the source pane |
+| Bookmark list and detail | `Ctrl+Enter` | Send the bookmark, or all selected ones, immediately to the agent in the source pane |
 | Messages | Enter | Save the selected message as a bookmark after editing it |
 | Bookmark detail | `y`, `e`, `q` / Esc | Copy text, edit, or return to list (`y` is Mac only) |
 | Bookmark editor | Enter / Shift+Enter, `q` | Save / add a newline; cancel with a discard check |

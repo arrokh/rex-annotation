@@ -6,14 +6,16 @@ import errno
 import json
 import os
 import re
+import select
 import selectors
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections import namedtuple
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from session_replies import ReplyError, ReplyTimeout, _require_token
 
@@ -121,6 +123,48 @@ def _process_info(pid: int) -> ProcessInfo:
     raise ReplyError("process ancestry is unsupported on this platform")
 
 
+def _darwin_open_files(pid: int) -> Optional[List[str]]:
+    """Return the paths of the process's open files, or None when libproc cannot tell.
+
+    This is where lsof gets them too, but starting lsof takes about 40 ms.
+    """
+    if sys.platform != "darwin":
+        return None
+    path_offset, info_size = 176, 1200  # struct vnode_fdinfowithpath in sys/proc_info.h; the path ends it.
+    try:
+        library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        arguments = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        library.proc_pidinfo.argtypes = arguments
+        library.proc_pidinfo.restype = ctypes.c_int
+        library.proc_pidfdinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        library.proc_pidfdinfo.restype = ctypes.c_int
+        room = library.proc_pidinfo(pid, 1, 0, None, 0)  # PROC_PIDLISTFDS: how many bytes the list may need.
+        while 0 < room <= 8 * 65536:
+            listed = (ctypes.c_uint32 * (room // 4))()  # Pairs of descriptor and type.
+            used = library.proc_pidinfo(pid, 1, 0, listed, room)
+            if used <= 0:
+                return None
+            if used < room:
+                break
+            room *= 2  # It was full, so it may be cut.
+        else:
+            return None
+        names = []
+        info = ctypes.create_string_buffer(info_size)
+        for index in range(0, used // 4, 2):
+            if listed[index + 1] != 1:  # PROX_FDTYPE_VNODE
+                continue
+            ctypes.set_errno(0)
+            size = library.proc_pidfdinfo(pid, listed[index], 2, info, info_size)  # PROC_PIDFDVNODEPATHINFO
+            if size == info_size:
+                names.append(os.fsdecode(info.raw[path_offset:].split(b"\0", 1)[0]))
+            elif ctypes.get_errno() not in (errno.EBADF, errno.ENOENT):  # Closed or deleted meanwhile.
+                return None
+        return names
+    except (OSError, AttributeError):
+        return None
+
+
 def _open_codex_rollouts(pid: int):
     """Return only canonical rollout files open by this exact Codex process."""
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
@@ -130,6 +174,7 @@ def _open_codex_rollouts(pid: int):
         raise ReplyError("foreground process is not Codex")
     start_identity = process.start_identity
     names = []
+    listed = _darwin_open_files(pid)
 
     if sys.platform.startswith("linux"):
         directory = "/proc/{}/fd".format(pid)
@@ -146,6 +191,8 @@ def _open_codex_rollouts(pid: int):
                 continue  # The descriptor closed during enumeration.
             except OSError as error:
                 raise ReplyError("cannot inspect foreground Codex files: {}".format(error))
+    elif listed is not None:
+        names.extend(listed)
     elif sys.platform == "darwin":
         lsof = "/usr/sbin/lsof"
         try:
@@ -379,6 +426,9 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
         raise ReplyError("foreground process is not Antigravity")
     start_identity = process.start_identity
     names = []
+    listed = _darwin_open_files(pid)
+    if listed is not None and not any("/antigravity" in name for name in listed):
+        listed = None  # lsof also lists folders and mapped files; let it have the last word.
 
     if sys.platform.startswith("linux"):
         directory = "/proc/{}/fd".format(pid)
@@ -395,6 +445,8 @@ def _open_agy_conversations(pid: int) -> Dict[str, List[tuple]]:
                 continue
             except OSError as error:
                 raise ReplyError("cannot inspect foreground Antigravity files: {}".format(error))
+    elif listed is not None:
+        names.extend(listed)
     elif sys.platform == "darwin":
         lsof = "/usr/sbin/lsof"
         try:
@@ -708,14 +760,18 @@ def _opencode_db_sessions(db_path: str, *, title: Optional[str] = None, cwd: Opt
         conn.close()
 
 
-def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foreground_cwd: Optional[str]):
-    """Resolve the active OpenCode session for this exact foreground PID, failing closed on ambiguity."""
+def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foreground_cwd: Optional[str],
+                              pane_title: Optional[Callable[[], Dict[str, Any]]] = None):
+    """Resolve the active OpenCode session for this exact foreground PID, failing closed on ambiguity.
+
+    `pane_title` returns the result of a title request already under way.
+    """
     db_path = _opencode_db_path()
     if not db_path:
         raise ReplyError("no OpenCode database found; start an OpenCode session and retry")
 
     try:
-        title_info = _run_rex_title(rex_session, rex_block)
+        title_info = pane_title() if pane_title else _run_rex_title(rex_session, rex_block)
     except ReplyError:
         title_info = {}
     active_title = _opencode_title_text(title_info, pid)
@@ -744,7 +800,88 @@ def _resolve_opencode_session(pid: int, rex_session: str, rex_block: str, foregr
     raise ReplyError("no OpenCode session matches the active pane title; start a turn and retry")
 
 
+class RexConnection:
+    """One `rex` process that answers many questions about panes, for run_session_replies.py serve.
+
+    Every answer is asked anew. Only questions go through it, so asking again is always safe.
+    """
+
+    SCRIPT = """
+for line in io.lines() do
+  local ask = rex.json.decode(line)
+  local ok, result = pcall(rex.call, "com.superlogical.terminal." .. ask.method,
+    { session_id = ask.session, block_id = ask.block, args = {} })
+  io.write(rex.json.encode({ ok = ok and type(result) == "table", result = ok and result or nil }), "\\n")
+  io.flush()
+end
+"""
+
+    def __init__(self, session: str) -> None:
+        self.session = session
+        self.lock = threading.Lock()
+        self.process: Optional[subprocess.Popen] = None
+
+    def connect(self) -> None:
+        """Start the process if it is not running. Without it, every question starts its own."""
+        with self.lock:
+            if self.process and self.process.poll() is None:
+                return
+            self.close()
+            executable = shutil.which("rex")
+            if not executable:
+                return
+            try:
+                self.process = subprocess.Popen(
+                    [executable, "--autostart=false", "--timeout", "{}s".format(REX_CLI_TIMEOUT_SECONDS), "do",
+                     "-s", self.session, "-e", self.SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, close_fds=True, bufsize=0)
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process:
+            process.kill()
+            process.wait()
+            process.stdin.close()
+            process.stdout.close()
+
+    def ask(self, method: str, session: str, block: str) -> Optional[Dict[str, Any]]:
+        """Return the answer, or None if the question needs a process of its own."""
+        with self.lock:
+            if not self.process or session != self.session:
+                return None
+            deadline = time.monotonic() + REX_TIMEOUT_SECONDS
+            output = b""
+            try:
+                question = json.dumps({"method": method, "session": session, "block": block}) + "\n"
+                os.write(self.process.stdin.fileno(), question.encode("utf-8"))
+                while not output.endswith(b"\n"):
+                    ready = select.select([self.process.stdout], [], [], max(0, deadline - time.monotonic()))[0]
+                    if not ready:
+                        self.close()
+                        raise ReplyTimeout("Rex foreground process query timed out")
+                    chunk = os.read(self.process.stdout.fileno(), 65536)
+                    if not chunk or len(output) > MAX_REX_OUTPUT:
+                        raise ValueError
+                    output += chunk
+                answer = json.loads(output.decode("utf-8"))
+                if answer["ok"] is True and isinstance(answer["result"], dict):
+                    return answer["result"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            self.close()  # Rex may have restarted. The next request connects again.
+            return None
+
+
+rex_connection: Optional[RexConnection] = None
+
+
 def _run_rex_query(arguments: List[str], environ=None) -> Dict[str, Any]:
+    if rex_connection and environ is None and arguments[:3] == ["block", "call", "-s"] and len(arguments) == 7:
+        answer = rex_connection.ask(arguments[6], arguments[3], arguments[5])
+        if answer is not None:
+            return answer
     executable = shutil.which("rex")
     if not executable:
         raise ReplyError("cannot locate the Rex executable")
