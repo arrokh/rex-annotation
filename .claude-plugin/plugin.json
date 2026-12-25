@@ -1,6 +1,6 @@
 {
   "name": "rex-annotation",
-  "version": "0.2.34",
+  "version": "0.2.35",
   "description": "Select exact Claude Code replies in Rex and annotate them with Neovim.",
   "license": "MIT",
   "author": {
