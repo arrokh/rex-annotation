@@ -127,7 +127,7 @@ def _load(path):
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return {"version": SCHEMA_VERSION, "bookmarks": []}
+        return {"version": SCHEMA_VERSION, "bookmarks": [], "order": []}
     except OSError as error:
         raise BookmarkError("cannot inspect bookmark file: {}".format(error))
     if stat.S_ISLNK(info.st_mode):
@@ -157,19 +157,31 @@ def _load(path):
     bookmarks = [_stored_bookmark(item) for item in document["bookmarks"]]
     if len({item["id"] for item in bookmarks}) != len(bookmarks):
         raise BookmarkError("bookmark file contains duplicate IDs")
-    return {"version": SCHEMA_VERSION, "bookmarks": bookmarks}
+    order = document.get("order", [])
+    if (not isinstance(order, list) or not all(isinstance(item, str) for item in order)
+            or len(set(order)) != len(order)):
+        raise BookmarkError("bookmark order is invalid")
+    return {"version": SCHEMA_VERSION, "bookmarks": bookmarks, "order": order}
 
 
-def _ordered(bookmarks):
-    return sorted(
+def _ordered(bookmarks, order):
+    """Latest edit first. Bookmarks the person has put in order keep it, below any added since."""
+    place = {identifier: index for index, identifier in enumerate(order)}
+    latest = sorted(
         bookmarks,
         key=lambda item: (item["updated_at"], item["created_at"], item["id"]),
         reverse=True,
     )
+    return sorted(latest, key=lambda item: place.get(item["id"], -1))
 
 
-def _write(path, bookmarks):
+def _write(path, bookmarks, order):
     document = {"version": SCHEMA_VERSION, "bookmarks": bookmarks}
+    # Kept outside the records, so that an older version can still read them.
+    kept = {bookmark["id"] for bookmark in bookmarks}
+    order = [identifier for identifier in order if identifier in kept]
+    if order:
+        document["order"] = order
     encoded = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     if len(encoded) > MAX_STORE_BYTES:
         raise BookmarkError("bookmark file would be too large")
@@ -215,21 +227,23 @@ def _validate_title_body(title, body):
 
 def list_bookmarks():
     with _locked_store() as path:
-        return _ordered(_load(path)["bookmarks"])
+        document = _load(path)
+        return _ordered(document["bookmarks"], document["order"])
 
 
 def create_bookmark(title, body):
     title, body = _validate_title_body(title, body)
     with _locked_store() as path:
-        bookmarks = _load(path)["bookmarks"]
+        document = _load(path)
+        bookmarks, order = document["bookmarks"], document["order"]
         timestamp = _now()
         bookmark = {
             "id": str(uuid.uuid4()), "title": title, "body": body,
             "created_at": timestamp, "updated_at": timestamp, "revision": 1,
         }
         bookmarks.append(bookmark)
-        _write(path, bookmarks)
-        return {"bookmark": bookmark, "bookmarks": _ordered(bookmarks)}
+        _write(path, bookmarks, order)
+        return {"bookmark": bookmark, "bookmarks": _ordered(bookmarks, order)}
 
 
 def _bookmark_id(value):
@@ -245,7 +259,8 @@ def update_bookmark(identifier, title, body, expected_revision):
         raise BookmarkError("bookmark version is required for an update")
     identifier = _bookmark_id(identifier)
     with _locked_store() as path:
-        bookmarks = _load(path)["bookmarks"]
+        document = _load(path)
+        bookmarks, order = document["bookmarks"], document["order"]
         for bookmark in bookmarks:
             if bookmark["id"] == identifier:
                 if bookmark["revision"] != expected_revision:
@@ -253,8 +268,8 @@ def update_bookmark(identifier, title, body, expected_revision):
                 bookmark["title"], bookmark["body"] = title, body
                 bookmark["updated_at"] = _now()
                 bookmark["revision"] += 1
-                _write(path, bookmarks)
-                return {"bookmark": bookmark, "bookmarks": _ordered(bookmarks)}
+                _write(path, bookmarks, order)
+                return {"bookmark": bookmark, "bookmarks": _ordered(bookmarks, order)}
         raise BookmarkError("Bookmark no longer exists")
 
 
@@ -268,15 +283,40 @@ def delete_bookmarks(items):
     if not wanted:
         raise BookmarkError("no bookmark was selected for deletion")
     with _locked_store() as path:
-        bookmarks = _load(path)["bookmarks"]
+        document = _load(path)
+        bookmarks, order = document["bookmarks"], document["order"]
         found = [bookmark for bookmark in bookmarks if bookmark["id"] in wanted]
         if len(found) != len(wanted):
             raise BookmarkError("Bookmark no longer exists")
         if any(bookmark["revision"] != wanted[bookmark["id"]] for bookmark in found):
             raise BookmarkError("Bookmark changed in another panel; reopen it before deleting")
         remaining = [bookmark for bookmark in bookmarks if bookmark["id"] not in wanted]
-        _write(path, remaining)
-        return {"bookmarks": _ordered(remaining), "deleted": True}
+        _write(path, remaining, order)
+        return {"bookmarks": _ordered(remaining, order), "deleted": True}
+
+
+def move_bookmarks(identifiers, direction):
+    """Move bookmarks one place "up" or "down" in the list. Those at the end of the list stay."""
+    if direction not in ("up", "down"):
+        raise BookmarkError("bookmark direction must be up or down")
+    wanted = {_bookmark_id(identifier) for identifier in identifiers}
+    if not wanted:
+        raise BookmarkError("no bookmark was selected to move")
+    with _locked_store() as path:
+        document = _load(path)
+        listed = _ordered(document["bookmarks"], document["order"])
+        before = [bookmark["id"] for bookmark in listed]
+        if not wanted.issubset(before):
+            raise BookmarkError("Bookmark no longer exists")
+        order = before[:] if direction == "up" else before[::-1]
+        for index in range(1, len(order)):
+            if order[index] in wanted and order[index - 1] not in wanted:
+                order[index - 1], order[index] = order[index], order[index - 1]
+        if direction == "down":
+            order.reverse()
+        if order != before:
+            _write(path, document["bookmarks"], order)
+        return {"bookmarks": _ordered(document["bookmarks"], order)}
 
 
 def handle(request):
@@ -297,6 +337,11 @@ def handle(request):
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise BookmarkError("bookmark deletion needs a list of items")
         return delete_bookmarks([(item.get("id"), item.get("expected_revision")) for item in items])
+    if operation == "move":
+        identifiers = request.get("ids")
+        if not isinstance(identifiers, list):
+            raise BookmarkError("bookmark move needs a list of IDs")
+        return move_bookmarks(identifiers, request.get("direction"))
     raise BookmarkError("unsupported bookmark operation")
 
 

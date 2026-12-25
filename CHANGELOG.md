@@ -2,6 +2,11 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## Unreleased
+
+- The Annotate panel shows its full header, with the keys and column names, from the start. **Reading the replies…** stands in the middle, and nothing above it moves when the replies arrive. Your messages and a slow bookmark list open the same way.
+- `Ctrl+U` and `Ctrl+D` move a bookmark, or all selected ones, up or down the list. Every panel keeps that order. A bookmark you edit stays in its place, and new ones go on top. Until you move one, the latest edit still comes first.
+
 ## 0.2.34
 
 - Select several bookmarks with `Space` (or `V` and `Space` for a range). `Ctrl+Enter` sends them as one message, and `x` then `x` removes them together. Esc clears the selection.
