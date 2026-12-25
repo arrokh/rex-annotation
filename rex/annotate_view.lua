@@ -1280,6 +1280,21 @@ local function deliver_step(target)
   return function(step, _, ...) return core.run_step(api, step, target, ...) end
 end
 
+-- Pi gets its message through its bridge, so no delivery step has given focus back and hidden this view.
+local function leave(target)
+  if not vim.env.REX_BLOCK then return end
+  local ok, _, focused, hidden = pcall(core.run_step, api, "leave", target, vim.env.REX_BLOCK)
+  if ok then target.focus_restored, target.hidden = focused, hidden end
+end
+
+-- A sent message hides the view first, and closes it once Rex has finished hiding it. Sleeping
+-- keeps Neovim from drawing the list behind a closed reply in the meantime.
+local HIDDEN_MS = 500
+local function quit_view(target)
+  if target.hidden then vim.uv.sleep(HIDDEN_MS) end
+  vim.cmd("qa!")
+end
+
 -- The agent the open action saw in the pane, or nil.
 local function launched_agent(target)
   return type(target.process) == "table" and core.identity(target.process) or nil
@@ -1341,12 +1356,14 @@ function M.send_bookmark(target, payload)
   if early_status and core.same_process(guess, original) then
     -- This was the check right before the send, so core.send need not repeat it.
     pi_sender(target, original.pid, early_status.sessionId)(payload)
+    leave(target)
     return
   end
   if not original then error("No coding agent is running in this pane; nothing was sent", 0) end
   if original.agent == "Pi" then
     local session_id = core.pi_request(target, original.pid, { op = "status" }).sessionId
-    target.focus_restored = core.send(api, target, original, payload, pi_sender(target, original.pid, session_id))
+    core.send(api, target, original, payload, pi_sender(target, original.pid, session_id))
+    leave(target)
     return
   end
   -- "replies" also names a new conversation that has no transcript yet; "validate" does not.
@@ -1357,7 +1374,7 @@ function M.send_bookmark(target, payload)
   end)
   -- Like Annotate, still deliver to an Antigravity pane whose conversation cannot be read.
   if not ok and original.agent ~= "Antigravity" then error(session_id, 0) end
-  target.focus_restored = core.send(api, target, original, payload, nil, ok and function()
+  target.focus_restored, target.hidden = core.send(api, target, original, payload, nil, ok and function()
     assert(conversation() == session_id, "Agent conversation changed")
   end or nil, deliver_step(target), vim.env.REX_BLOCK)
 end
@@ -1495,6 +1512,7 @@ function M.start(target)
         messages = function() return M.load_messages(target) end,
         folder = pane_folder(launched_agent(target)),
         send = function(payload) return M.send_bookmark(target, payload) end,
+        quit = function() quit_view(target) end,
       })
       return
     end
@@ -1551,10 +1569,11 @@ function M.start(target)
       end,
       send = function(payload)
         local pi_send = pi_response and pi_sender(target, original.pid, pi_response.sessionId) or nil
-        target.focus_restored = core.send(api, target, original, payload, pi_send, validate_session,
+        target.focus_restored, target.hidden = core.send(api, target, original, payload, pi_send, validate_session,
           deliver_step(target), vim.env.REX_BLOCK)
+        if pi_send then leave(target) end
       end,
-      quit = function() vim.cmd("qa!") end,
+      quit = function() quit_view(target) end,
     }
     local response = pi_response or native_response
     close_opening()

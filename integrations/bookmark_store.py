@@ -265,6 +265,8 @@ def update_bookmark(identifier, title, body, expected_revision):
             if bookmark["id"] == identifier:
                 if bookmark["revision"] != expected_revision:
                     raise BookmarkError("Bookmark changed in another panel; reopen it before saving")
+                if order:  # Bookmarks added since the last move have no place yet; the new time must not move them.
+                    order = [item["id"] for item in _ordered(bookmarks, order)]
                 bookmark["title"], bookmark["body"] = title, body
                 bookmark["updated_at"] = _now()
                 bookmark["revision"] += 1
