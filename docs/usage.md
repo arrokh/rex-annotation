@@ -197,6 +197,40 @@ local user and is not synced between hosts.
 | Reply view and preview | `Ctrl+Enter` | Send immediately to the original agent |
 | Reply view | `q` | Close; warn before discarding unfinished notes |
 
+### Change the keys
+
+Set `keys` in the plugin options, by view. This example comments with `c`, sends with Enter, and also
+cancels a comment with Esc:
+
+```lua
+require("rex-annotation").setup({
+  keys = {
+    reply = { comment = "c", general = "C", send = { "<CR>", "<C-CR>" } },
+    editor = { cancel = { "q", "<Esc>" } },
+  },
+})
+```
+
+A value is one key in Neovim notation, a list of keys, or `false` for no key. Actions you leave out keep
+their default. Two actions in one view cannot share a key. A mistake stops the setup with an error that
+names it. The help on screen shows your keys.
+
+| View | Actions and their defaults |
+| --- | --- |
+| `replies`: the reply picker | `open` `<CR>`, `manage` `m`, `preview` `p`, `send` `<C-CR>`, `scroll_down` `<C-d>`, `scroll_up` `<C-u>`, `close` `q` `<Esc>` |
+| `reply`: one reply | `comment` `<CR>`, `general` `c`, `yes` `<C-y>`, `no` `<C-n>`, `next_heading` `]]` `]h`, `previous_heading` `[[` `[h`, `next_note` `n`, `previous_note` `N`, `search_next` `\n`, `search_previous` `\N`, `edit` `<C-e>`, `remove` `x`, `manage` `m`, `preview` `p`, `copy` `y`, `insert` `<S-CR>`, `send` `<C-CR>`, `wrap` `<C-w>`, `list` `<Esc>`, `close` `q` |
+| `editor`: the comment editor | `save` `<CR>`, `newline` `<S-CR>`, `yes` `<C-y>`, `no` `<C-n>`, `quote_up` `<PageUp>`, `quote_down` `<PageDown>`, `cancel` `q` |
+| `preview`: the feedback preview | `send` `<C-CR>`, `insert` `<S-CR>`, `copy` `y`, `back` `q` `<Esc>` |
+| `notes`: the note list | `edit` `<CR>`, `remove` `x`, `back` `q` `<Esc>` |
+| `bookmarks`: bookmarks and messages | `select` `<Space>`, `open` `<CR>`, `send` `<C-CR>`, `add` `a`, `edit` `e`, `remove` `x`, `move_up` `<C-u>`, `move_down` `<C-d>`, `show_bookmarks` `1`, `show_messages` `2`, `close` `q`, `clear` `<Esc>` (clears the selection, then closes) |
+| `bookmark`: one bookmark | `send` `<C-CR>`, `copy` `y`, `edit` `e`, `back` `q` `<Esc>` |
+| `bookmark_editor` | `save` `<CR>`, `newline` `<S-CR>`, `cancel` `q` |
+| `dialog`: questions | `remove` `x` (confirms a removal), `keep` `k`, `discard` `d`, `cancel` `c`, `insert` `i` |
+
+- In the two editors, a plain character works only in Normal mode, so you can still type it. `cancel` always needs Normal mode.
+- `keep`, `discard`, `cancel`, and `insert` take exactly one letter or digit. Enter and Esc also answer those questions: they keep your text.
+- Everything else is Vim itself, such as `j` / `k`, `v` / `V`, and `/`.
+
 ## Insert versus Send
 
 **Shift+Enter inserts without submitting. Ctrl+Enter sends immediately.**

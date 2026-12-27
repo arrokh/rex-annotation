@@ -179,6 +179,7 @@ local function local_target(ctx)
     remote = ctx.server ~= nil and ctx.server ~= "",
     auto_open_latest = plugin_opts.auto_open_latest,
     heading = plugin_opts.heading,
+    keys = plugin_opts.keys,
     strip_file_urls = plugin_opts.strip_file_urls,
     render_markdown = plugin_opts.render_markdown == nil and true or plugin_opts.render_markdown,
     summary = plugin_opts.summary == nil and true or plugin_opts.summary,
@@ -406,6 +407,7 @@ function M.setup(opts)
   end
   registered_default = (opts == nil)
   opts = opts or {}
+  if opts.keys then dofile(directory .. "annotate_keys.lua").resolve(opts.keys) end -- Report a mistake now.
   plugin_opts = opts
   rex.action{
     name = "annotate_open", title = "Annotate", category = "rex-annotation", args = {},
