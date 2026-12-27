@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("local_install", ROOT / "scripts/install.py")
 INSTALL = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(INSTALL)
+VERSION_LINE = "-- rex-annotation setup version: " + json.loads((ROOT / "package.json").read_text())["version"] + "\n"
 
 
 class InstallerTests(unittest.TestCase):
@@ -70,9 +71,39 @@ class InstallerTests(unittest.TestCase):
                     for _ in range(2):
                         result = self.run_install(home, "--rex")
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual((config / "init.lua").read_text(), after)
+                        self.assertEqual((config / "init.lua").read_text(), after + VERSION_LINE)
                 self.assertEqual(canonical.is_symlink(), linked)
                 self.assertEqual(managed.read_text(), loader)
+
+    def test_upgrade_changes_init_so_rex_apps_fetch_new_shortcuts(self):
+        # Rex apps keep stored shortcuts while the hash of init.lua stays the same.
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / ".config/rex"
+            config.mkdir(parents=True)
+            init = home / "dotfiles-init.lua"
+            (config / "init.lua").symlink_to(init)
+            before = 'require("rex-annotation")\n-- rex-annotation setup version: 0.0.1\nrequire("other")\n'
+            init.write_text(before + "-- rex-annotation setup version: 0.0.2\n")
+            for _ in range(2):
+                result = self.run_install(home, "--rex")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(init.read_text(), 'require("rex-annotation")\n' + VERSION_LINE + 'require("other")\n')
+            self.assertTrue((config / "init.lua").is_symlink())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write read-only files")
+    def test_read_only_init_that_loads_the_plugin_does_not_stop_setup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / ".config/rex"
+            config.mkdir(parents=True)
+            init = config / "init.lua"
+            init.write_text('require("rex-annotation")\n')
+            init.chmod(0o444)
+            result = self.run_install(home, "--rex")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("read-only", result.stdout)
+            self.assertEqual(init.read_text(), 'require("rex-annotation")\n')
 
     def test_unrelated_loader_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:

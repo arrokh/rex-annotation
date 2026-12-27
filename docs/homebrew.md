@@ -26,6 +26,9 @@ rex-annotation install &&
 rex-annotation status
 ```
 
+Do not skip `rex-annotation install` after an upgrade. Without it, the Rex app can
+keep its old shortcuts. See [shortcuts after an upgrade](setup.md#shortcuts-after-an-upgrade).
+
 ## What Homebrew changes
 
 The [formula](https://github.com/arrokh/rex-annotation/blob/main/Formula/rex-annotation.rb) lives in this same repository and

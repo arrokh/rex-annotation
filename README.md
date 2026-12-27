@@ -44,6 +44,8 @@ Add to `~/.config/rex/init.lua` inside `amber.setup({ plugins = { ... } })`:
 ```
 
 Then run `amber install` (which also wires detected agent hooks via `--hooks-only` without touching `init.lua`).
+After an update that adds a shortcut, change any comment in `init.lua` and run `rex config reload`;
+see [shortcuts after an upgrade](docs/setup.md#shortcuts-after-an-upgrade).
 
 ## Quick start
 

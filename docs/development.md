@@ -183,7 +183,10 @@ hooks; never delete native transcripts, unrelated config, or a live Pi socket.
    update its formula; the formula is deliberately outside the archive.
 7. Validate both formulas, run `brew test arrokh/rex-annotation/rex-annotation`,
    and perform a fresh-HOME setup smoke before advertising the release.
-8. For a local upgrade, follow [upgrade and setup](homebrew.md#install-or-upgrade).
+8. For a local upgrade, follow [upgrade and setup](homebrew.md#install-or-upgrade),
+   including `rex-annotation install`. If the release adds or changes a shortcut,
+   press it in the Rex app. `rex keymap` shows only what the server knows, not
+   [what the app saved](setup.md#shortcuts-after-an-upgrade).
    Do not reload running coding agents or send a real prompt as a smoke test.
 
 Publication uses the operator's authorized GitHub CLI configuration. No token

@@ -20,6 +20,7 @@ OLD_REQUIRE = re.compile(r"^\s*require\s*\(\s*(['\"])rex_annotation\1\s*\)\s*(?:
 ANNOTATE_REQUIRE = re.compile(r"^\s*require\s*\(\s*(['\"])annotate\1\s*\)\s*(?:--.*)?$")
 CONFIGURED_REQUIRE_RE = re.compile(r"^\s*require\s*\(\s*(['\"])rex-annotation\1\s*\)\s*\.\s*setup\b")
 CANONICAL_REQUIRE_RE = re.compile(r"^\s*require\s*\(\s*(['\"])rex-annotation\1\s*\)\s*(?:--.*)?$")
+VERSION_COMMENT = "-- rex-annotation setup version: "
 
 
 def lua_string(value):
@@ -70,6 +71,28 @@ def _consumer_points_here(consumer, home):
     return configured.resolve() == ROOT.resolve()
 
 
+def with_version_comment(text):
+    """Record the installed version in init.lua, once.
+
+    Rex apps keep their stored shortcuts until the config hash changes. That hash covers init.lua
+    but not the files it loads, so a plugin upgrade alone never shows them a new shortcut.
+    """
+    try:
+        version = json.loads((ROOT / "package.json").read_text())["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return text
+    comment = VERSION_COMMENT + str(version)
+    lines = []
+    for line in text.splitlines():
+        if not line.startswith(VERSION_COMMENT):
+            lines.append(line)
+        elif comment not in lines:
+            lines.append(comment)
+    if comment not in lines:
+        lines.append(comment)
+    return "\n".join(lines) + "\n"
+
+
 def plan_rex(home):
     config = Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config"))).expanduser() / "rex"
     init = config / "init.lua"
@@ -118,6 +141,12 @@ def plan_rex(home):
     if not inserted:
         updated_lines.append(reference)
     updated = "\n".join(updated_lines).rstrip() + "\n"
+    if updated == text and not os.access(init, os.W_OK):
+        # Everything needed is there already, so a read-only init.lua must not stop setup.
+        print(f"{init} is read-only, so the plugin version was not recorded in it. "
+              "If a new shortcut does nothing, change any comment in that file, then run: rex config reload")
+    else:
+        updated = with_version_comment(updated)
     plan = []
     if not canonical.exists() or (not custom and canonical.read_text() != content):
         plan.append(("file", canonical, content))
