@@ -51,13 +51,15 @@ M.palettes = {
   },
 }
 
--- Terminal color numbers: 0-15 come from the terminal's theme, the rest are fixed grays. No bg and fg: its defaults.
-local terminal_base = { border = 8, on_match = 0, accent = 4, cyan = 6, teal = 2, purple = 5, amber = 3, coral = 1 }
+-- Terminal color numbers: 0-15 come from the terminal's theme, the rest are fixed grays for dim text.
+-- Bars, boxes and code get no background: a fixed gray looks tinted next to a colored background.
+local terminal_base = { bg_alt = "NONE", bg_float = "NONE", bg_code = "NONE", bg_inline_code = "NONE", bg_status = "NONE",
+  border = 8, on_match = 0, accent = 4, cyan = 6, teal = 2, purple = 5, amber = 3, coral = 1 }
 M.terminal_palettes = {
-  dark = vim.tbl_extend("error", { bg_alt = 235, bg_float = 235, bg_code = 235, bg_inline_code = 236, bg_cursorline = 236,
-    bg_visual = 238, bg_status = 235, fg_dim = 247, comment = 243, linenr = 241, quote = 250 }, terminal_base),
-  light = vim.tbl_extend("error", { bg_alt = 255, bg_float = 255, bg_code = 255, bg_inline_code = 254, bg_cursorline = 254,
-    bg_visual = 252, bg_status = 255, fg_dim = 240, comment = 244, linenr = 246, quote = 238 }, terminal_base),
+  dark = vim.tbl_extend("error", { bg_cursorline = 0, bg_visual = 8, fg_dim = 247, comment = 243, linenr = 241,
+    quote = 250 }, terminal_base),
+  light = vim.tbl_extend("error", { bg_cursorline = 254, bg_visual = 252, fg_dim = 240, comment = 244, linenr = 246,
+    quote = 238 }, terminal_base),
 }
 
 local from_terminal = false

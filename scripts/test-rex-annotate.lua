@@ -2531,6 +2531,9 @@ test("the terminal theme sets no color of its own and leaves the background to t
   assert(colors > 100, colors)
   eq(false, vim.o.termguicolors)
   eq(4, vim.api.nvim_get_hl(0, { name = "RexMarkdownHeading" }).ctermfg) -- The terminal's blue.
+  for _, group in ipairs({ "RexAnnotateHeader", "StatusLine", "NormalFloat", "RexMarkdownCode", "RenderMarkdownH1Bg" }) do
+    eq(nil, vim.api.nvim_get_hl(0, { name = group }).ctermbg, group)
+  end
   eq(false, (pcall(theme.use, "blue")))
   theme.use()
   theme.apply()
