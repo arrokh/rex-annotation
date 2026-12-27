@@ -1677,10 +1677,18 @@ test("iPad overlay option, focusing an open view, and the opt-in debug record", 
   eq({ { "session.select", { session_id = "session:test", window_id = "window:source" } } }, queued)
   blocks = {}
 
+  plugin.setup({ theme = "terminal" })
+  created = nil
+  actions.annotate_open.run(context, {})
+  eq(nil, created.layout.block.options.theme)
+  eq("terminal", encoded.theme)
+  eq(false, (pcall(plugin.setup, { theme = "blue" })))
+
   plugin.setup({})
   created, encoded = nil, nil
   actions.annotate_open.run(context, {})
   eq("Annotations", created.window_label) -- The tab stays the default on iPad.
+  eq("#161922", created.layout.block.options.theme.background)
   eq(true, encoded.separate_tab)
   eq(nil, encoded.debug)
 
@@ -2505,6 +2513,28 @@ test("your-last-message divider sits between replies newer and older than your l
   end)
   vim.fn.delete(state, "rf")
   assert(ok, err)
+end)
+
+test("the terminal theme sets no color of its own and leaves the background to the terminal", function()
+  local theme = dofile(root .. "annotate_theme.lua")
+  local colors, wrong = 0, {}
+  local set = vim.api.nvim_set_hl
+  vim.api.nvim_set_hl = function(ns, group, spec)
+    if spec.fg or spec.bg or (group == "Normal" and next(spec)) then wrong[#wrong + 1] = group end
+    if spec.ctermfg or spec.ctermbg then colors = colors + 1 end
+    set(ns, group, spec)
+  end
+  theme.use("terminal")
+  for _, background in ipairs({ "light", "dark" }) do theme.apply(background) end
+  vim.api.nvim_set_hl = set
+  eq({}, wrong)
+  assert(colors > 100, colors)
+  eq(false, vim.o.termguicolors)
+  eq(4, vim.api.nvim_get_hl(0, { name = "RexMarkdownHeading" }).ctermfg) -- The terminal's blue.
+  eq(false, (pcall(theme.use, "blue")))
+  theme.use()
+  theme.apply()
+  eq(true, vim.o.termguicolors)
 end)
 
 test("bundled theme applies dark and light palettes without external plugins", function()

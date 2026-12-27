@@ -1,5 +1,5 @@
 -- Self-contained truecolor theme for Rex Annotation (zero external dependencies).
--- Supports dark and light backgrounds and can be overridden via opts.theme.
+-- Supports dark and light backgrounds. opts.theme = "terminal" uses the terminal's own colors instead.
 local M = {}
 
 M.palettes = {
@@ -51,16 +51,34 @@ M.palettes = {
   },
 }
 
+-- Terminal color numbers: 0-15 come from the terminal's theme, the rest are fixed grays. No bg and fg: its defaults.
+local terminal_base = { border = 8, on_match = 0, accent = 4, cyan = 6, teal = 2, purple = 5, amber = 3, coral = 1 }
+M.terminal_palettes = {
+  dark = vim.tbl_extend("error", { bg_alt = 235, bg_float = 235, bg_code = 235, bg_inline_code = 236, bg_cursorline = 236,
+    bg_visual = 238, bg_status = 235, fg_dim = 247, comment = 243, linenr = 241, quote = 250 }, terminal_base),
+  light = vim.tbl_extend("error", { bg_alt = 255, bg_float = 255, bg_code = 255, bg_inline_code = 254, bg_cursorline = 254,
+    bg_visual = 252, bg_status = 255, fg_dim = 240, comment = 244, linenr = 246, quote = 238 }, terminal_base),
+}
+
+local from_terminal = false
+
+function M.use(name)
+  assert(name == nil or name == "bundled" or name == "terminal", 'theme must be "bundled" or "terminal"')
+  from_terminal = name == "terminal"
+end
+
 function M.layer_background(background)
   local mode = background == "light" and "light" or "dark"
   return M.palettes[mode].bg
 end
 
 function M.apply(background)
-  vim.o.termguicolors = true
+  vim.o.termguicolors = not from_terminal
+  vim.opt.fillchars:append({ eob = " " }) -- Without a known background, "~" cannot be hidden by its color.
   local mode = (background or vim.o.background) == "light" and "light" or "dark"
-  local p = M.palettes[mode]
+  local p = (from_terminal and M.terminal_palettes or M.palettes)[mode]
   local function hl(group, spec)
+    if from_terminal then spec.ctermfg, spec.ctermbg, spec.fg, spec.bg = spec.fg, spec.bg, nil, nil end
     vim.api.nvim_set_hl(0, group, spec)
   end
 
@@ -85,9 +103,9 @@ function M.apply(background)
   hl("Comment", { fg = p.comment })
   hl("Special", { fg = p.purple })
   hl("String", { fg = p.teal })
-  hl("Search", { fg = p.bg, bg = p.amber, bold = true })
-  hl("CurSearch", { fg = p.bg, bg = p.coral, bold = true })
-  hl("IncSearch", { fg = p.bg, bg = p.coral, bold = true })
+  hl("Search", { fg = p.on_match or p.bg, bg = p.amber, bold = true })
+  hl("CurSearch", { fg = p.on_match or p.bg, bg = p.coral, bold = true })
+  hl("IncSearch", { fg = p.on_match or p.bg, bg = p.coral, bold = true })
   hl("Question", { fg = p.amber, bold = true })
   hl("WarningMsg", { fg = p.amber, bold = true })
   hl("ErrorMsg", { fg = p.coral, bold = true })
@@ -138,10 +156,10 @@ function M.apply(background)
   hl("@punctuation.special.markdown", { fg = p.purple })
 
   -- render-markdown.nvim highlights
-  local h1_bg = mode == "dark" and "#1d2740" or "#dbeafe"
-  local h2_bg = mode == "dark" and "#192a38" or "#e0f2fe"
-  local h3_bg = mode == "dark" and "#252038" or "#ede9fe"
-  local h4_bg = mode == "dark" and "#182b2b" or "#ccfbf1"
+  local h1_bg = from_terminal and p.bg_alt or mode == "dark" and "#1d2740" or "#dbeafe"
+  local h2_bg = from_terminal and p.bg_alt or mode == "dark" and "#192a38" or "#e0f2fe"
+  local h3_bg = from_terminal and p.bg_alt or mode == "dark" and "#252038" or "#ede9fe"
+  local h4_bg = from_terminal and p.bg_alt or mode == "dark" and "#182b2b" or "#ccfbf1"
   hl("RenderMarkdownH1", { fg = p.accent, bold = true })
   hl("RenderMarkdownH1Bg", { fg = p.accent, bg = h1_bg, bold = true })
   hl("RenderMarkdownH2", { fg = p.cyan, bold = true })

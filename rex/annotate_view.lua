@@ -1487,6 +1487,7 @@ end
 
 function M.start(target)
   keys.use(target.keys)
+  theme.use(target.theme)
   -- Ask for the replies first: everything below fits in the wait for them.
   local original, request
   if target.mode ~= "bookmarks" then

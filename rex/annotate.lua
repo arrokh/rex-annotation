@@ -180,6 +180,7 @@ local function local_target(ctx)
     auto_open_latest = plugin_opts.auto_open_latest,
     heading = plugin_opts.heading,
     keys = plugin_opts.keys,
+    theme = plugin_opts.theme,
     strip_file_urls = plugin_opts.strip_file_urls,
     render_markdown = plugin_opts.render_markdown == nil and true or plugin_opts.render_markdown,
     summary = plugin_opts.summary == nil and true or plugin_opts.summary,
@@ -328,10 +329,11 @@ local function open_panel(ctx, panel)
         "-c", string.format("lua dofile(%q).start(vim.json.decode(%q))", view, target_json) }
     end
 
-    local layer_bg = type(plugin_opts.background) == "string" and plugin_opts.background or "#161922"
+    local layer_bg = type(plugin_opts.background) == "string" and plugin_opts.background
+      or plugin_opts.theme ~= "terminal" and "#161922" or nil
     local layout = { block = { flavor = "com.superlogical.terminal.shell", label = label,
       options = { shell = "none", login = false, command = command,
-        theme = { background = layer_bg },
+        theme = layer_bg and { background = layer_bg } or nil,
         exit = { on_completion = true, quick_exit_threshold_ms = 0 } } } }
     local placement
     if target.separate_tab then
@@ -408,6 +410,8 @@ function M.setup(opts)
   registered_default = (opts == nil)
   opts = opts or {}
   if opts.keys ~= nil then dofile(directory .. "annotate_keys.lua").resolve(opts.keys) end -- Report a mistake now.
+  assert(opts.theme == nil or opts.theme == "bundled" or opts.theme == "terminal",
+    'theme must be "bundled" or "terminal"')
   plugin_opts = opts
   rex.action{
     name = "annotate_open", title = "Annotate", category = "rex-annotation", args = {},
