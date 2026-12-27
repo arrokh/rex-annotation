@@ -2,6 +2,10 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## Unreleased
+
+- New shortcuts work after an upgrade. The Rex app keeps its saved shortcuts until `init.lua` changes, so **Command+Shift+B** did nothing for some people who upgraded to 0.2.35. `rex-annotation install` now writes the plugin version in a comment in `init.lua`, and the app then loads the new shortcuts. Run it after each upgrade.
+
 ## 0.2.35
 
 - `Command+Shift+B` opens the bookmarks directly, like `Command+Shift+O` for annotations. `Ctrl+S`, then `b` still works.
