@@ -407,7 +407,7 @@ function M.setup(opts)
   end
   registered_default = (opts == nil)
   opts = opts or {}
-  if opts.keys then dofile(directory .. "annotate_keys.lua").resolve(opts.keys) end -- Report a mistake now.
+  if opts.keys ~= nil then dofile(directory .. "annotate_keys.lua").resolve(opts.keys) end -- Report a mistake now.
   plugin_opts = opts
   rex.action{
     name = "annotate_open", title = "Annotate", category = "rex-annotation", args = {},

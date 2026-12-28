@@ -2811,6 +2811,7 @@ test("direct dofile registers actions and defaults while Amber init defers until
   eq(nil, actions.annotate_open)
   eq(nil, bindings["ctrl+s>o"])
   eq(false, (pcall(mod.setup, { keys = { reply = { send = "<CR>" } } }))) -- Enter is the key for comment.
+  eq(false, (pcall(mod.setup, { keys = false })))
   eq(nil, actions.annotate_open)
   mod.setup({ key = "ctrl+h>r", bookmarks_key = false })
   assert(actions.annotate_open)
@@ -2845,11 +2846,28 @@ test("the keys option checks its input and leaves the defaults alone", function(
     { { editor = { save = true } }, "keys.editor.save must be a key" },
     { { dialog = { discard = "<CR>" } }, "keys.dialog.discard must be one letter or digit" },
     { { dialog = { discard = false } }, "keys.dialog.discard must be one letter or digit" },
+    { { dialog = { remove = "dd" } }, "keys.dialog.remove must be one key" },
+    { { dialog = { remove = { "x", "<Esc>x" } } }, "keys.dialog.remove must be one key" },
     { "c", "keys must be a table" },
+    { false, "keys must be a table" },
   }) do
     local ok, err = pcall(keys.resolve, case[1])
     eq(false, ok)
     assert(err:find(case[2], 1, true), err)
+  end
+  for _, key in ipairs({ "<CR>", "r", "ü", "<lt>" }) do
+    eq({ key }, keys.resolve({ dialog = { remove = key } }).dialog.remove)
+  end
+  -- Two names for one key are found, two keys that look alike are allowed.
+  for _, case in ipairs({
+    { "<CR>", "<Enter>" }, { "<CR>", "<Return>" }, { "<CR>", "<C-m>" }, { "<CR>", "<c-M>" }, { "<Esc>", "<C-[>" },
+    { "<Tab>", "<C-i>" }, { "<C-CR>", "<C-Enter>" }, { "<C-S-CR>", "<s-c-return>" }, { "<C-a>", "<C-A>" },
+    { "<A-a>", "<M-a>" }, { "<M-S-a>", "<M-A>" }, { "<S-a>", "A" }, { "<lt>", "<" }, { "g<CR>", "g<Enter>" },
+    { "<M-a>", "<M-A>", true }, { "<D-a>", "<D-A>", true }, { "x", "X", true }, { "<C-S-a>", "<C-a>", true },
+    { "<S-CR>", "<CR>", true }, { "<M-CR>", "<CR>", true },
+  }) do
+    local ok = pcall(keys.resolve, { bookmark_editor = { save = case[1], newline = case[2] } })
+    eq(case[3] or false, ok)
   end
   eq("Ctrl+Shift+Enter", keys.label("<c-s-cr>"))
   eq("Ctrl+Y/N", keys.name("reply", { "yes", "no" }))

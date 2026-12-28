@@ -26,9 +26,34 @@ local views = {
   { "dialog", { { "remove", "x" }, { "keep", "k" }, { "discard", "d" }, { "cancel", "c" }, { "insert", "i" } } },
 }
 
--- <C-CR> and <c-cr> are one key, but x and X are two.
+-- Other names for a key. A table, because Rex loads this file too and has no `vim`.
+local aliases = { enter = "cr", ["return"] = "cr", ["C-m"] = "cr", ["C-["] = "esc", ["C-i"] = "tab", backspace = "bs",
+  delete = "del", insert = "ins", lt = "<", bar = "|", bslash = "\\" }
+
+-- One form for every name of a key: <Enter> is <C-m> and <C-a> is <C-A>. But x and X are two keys, as are <M-a> and <M-A>.
 local function same(key)
-  return key:find("^<.+>$") and key:lower() or key
+  return (key:gsub("<([^<>]+)>", function(name)
+    local held = {}
+    while name:find("^%a%-.") do
+      held[name:sub(1, 1):upper():gsub("A", "M")] = true
+      name = name:sub(3)
+    end
+    if #name > 1 or held.C then
+      name = name:lower()
+    elseif held.S and name:find("%a") then
+      name, held.S = name:upper(), nil
+    end
+    name = aliases[name] or name
+    for _, modifier in ipairs({ "S", "M", "D", "C" }) do
+      if held[modifier] then name = modifier .. "-" .. name end
+    end
+    name = aliases[name] or name
+    return #name == 1 and name or "<" .. name .. ">"
+  end))
+end
+
+local function is_one_key(key)
+  return #key:gsub("<[^<>]+>", "x"):gsub("[\128-\191]", "") == 1
 end
 
 -- custom: { view = { action = key, list of keys, or false for none } }. Returns every view with lists of keys.
@@ -50,6 +75,7 @@ function K.resolve(custom)
         local other = used[same(key)]
         assert(not other, path .. " uses " .. key .. ", which is also the key for " .. tostring(other))
         used[same(key)] = action
+        assert(name ~= "dialog" or is_one_key(key), path .. " must be one key") -- The question reads only one.
       end
       assert(name ~= "dialog" or action == "remove" or #actions[action] == 1 and actions[action][1]:find("^%w$"),
         path .. " must be one letter or digit")

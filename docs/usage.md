@@ -228,7 +228,7 @@ names it. The help on screen shows your keys.
 | `dialog`: questions | `remove` `x` (confirms a removal), `keep` `k`, `discard` `d`, `cancel` `c`, `insert` `i` |
 
 - In the two editors, a plain character works only in Normal mode, so you can still type it. `cancel` always needs Normal mode.
-- `keep`, `discard`, `cancel`, and `insert` take exactly one letter or digit. Enter and Esc also answer those questions: they keep your text.
+- `remove` takes single keys only, such as `x` or `<CR>`, not `dd`. `keep`, `discard`, `cancel`, and `insert` take exactly one letter or digit. Enter and Esc also answer those questions: they keep your text.
 - Everything else is Vim itself, such as `j` / `k`, `v` / `V`, and `/`.
 
 ## Insert versus Send
