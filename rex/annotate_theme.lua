@@ -51,15 +51,14 @@ M.palettes = {
   },
 }
 
--- Terminal color numbers: 0-15 come from the terminal's theme, the rest are fixed grays for dim text.
--- Bars, boxes and code get no background: a fixed gray looks tinted next to a colored background.
+-- Terminal color numbers: 0-15 come from the terminal's theme. So can 232-255: Rex then runs them from the background to
+-- the text color, in a light theme from light to dark. Without that they are fixed grays from black to white. So only
+-- dim text on a dark background uses them, where both are readable. Whatever has no color here is as the terminal has it.
 local terminal_base = { bg_alt = "NONE", bg_float = "NONE", bg_code = "NONE", bg_inline_code = "NONE", bg_status = "NONE",
-  border = 8, on_match = 0, accent = 4, cyan = 6, teal = 2, purple = 5, amber = 3, coral = 1 }
+  border = 8, accent = 4, cyan = 6, teal = 2, purple = 5, amber = 3, coral = 1 }
 M.terminal_palettes = {
-  dark = vim.tbl_extend("error", { bg_cursorline = 0, bg_visual = 8, fg_dim = 247, comment = 243, linenr = 241,
-    quote = 250 }, terminal_base),
-  light = vim.tbl_extend("error", { bg_cursorline = 254, bg_visual = 252, fg_dim = 240, comment = 244, linenr = 246,
-    quote = 238 }, terminal_base),
+  dark = vim.tbl_extend("error", { fg_dim = 249, comment = 246, linenr = 246, quote = 250 }, terminal_base),
+  light = vim.tbl_extend("error", { comment = 8, linenr = 8 }, terminal_base),
 }
 
 local from_terminal = false
@@ -105,9 +104,17 @@ function M.apply(background)
   hl("Comment", { fg = p.comment })
   hl("Special", { fg = p.purple })
   hl("String", { fg = p.teal })
-  hl("Search", { fg = p.on_match or p.bg, bg = p.amber, bold = true })
-  hl("CurSearch", { fg = p.on_match or p.bg, bg = p.coral, bold = true })
-  hl("IncSearch", { fg = p.on_match or p.bg, bg = p.coral, bold = true })
+  hl("Search", { fg = p.bg, bg = p.amber, bold = true })
+  hl("CurSearch", { fg = p.bg, bg = p.coral, bold = true })
+  hl("IncSearch", { fg = p.bg, bg = p.coral, bold = true })
+  if from_terminal then -- Swapped colors are readable in every theme; a gray background is not.
+    hl("CursorLine", { underline = true })
+    hl("Visual", { reverse = true })
+    hl("Search", { fg = p.amber, reverse = true, bold = true })
+    hl("CurSearch", { fg = p.coral, reverse = true, bold = true })
+    hl("IncSearch", { fg = p.coral, reverse = true, bold = true })
+    vim.o.cursorlineopt = "number,screenline" -- Do not underline all of a long wrapped line.
+  end
   hl("Question", { fg = p.amber, bold = true })
   hl("WarningMsg", { fg = p.amber, bold = true })
   hl("ErrorMsg", { fg = p.coral, bold = true })

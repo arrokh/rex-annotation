@@ -2517,20 +2517,29 @@ end)
 
 test("the terminal theme sets no color of its own and leaves the background to the terminal", function()
   local theme = dofile(root .. "annotate_theme.lua")
-  local colors, wrong = 0, {}
+  local colors, wrong, mode = 0, {}, nil
   local set = vim.api.nvim_set_hl
   vim.api.nvim_set_hl = function(ns, group, spec)
     if spec.fg or spec.bg or (group == "Normal" and next(spec)) then wrong[#wrong + 1] = group end
     if spec.ctermfg or spec.ctermbg then colors = colors + 1 end
+    -- Rex may take 232-255 from its theme, so no background uses them, and no text on a light background.
+    local limit = mode == "light" and 16 or 256
+    if (tonumber(spec.ctermbg) or 0) > 15 or (tonumber(spec.ctermfg) or 0) >= limit then wrong[#wrong + 1] = group end
     set(ns, group, spec)
   end
   theme.use("terminal")
-  for _, background in ipairs({ "light", "dark" }) do theme.apply(background) end
+  for _, background in ipairs({ "light", "dark" }) do
+    mode = background
+    theme.apply(background)
+  end
   vim.api.nvim_set_hl = set
   eq({}, wrong)
   assert(colors > 100, colors)
   eq(false, vim.o.termguicolors)
   eq(4, vim.api.nvim_get_hl(0, { name = "RexMarkdownHeading" }).ctermfg) -- The terminal's blue.
+  for _, group in ipairs({ "Visual", "Search", "CurSearch" }) do
+    eq(true, vim.api.nvim_get_hl(0, { name = group }).cterm.reverse, group)
+  end
   for _, group in ipairs({ "RexAnnotateHeader", "StatusLine", "NormalFloat", "RexMarkdownCode", "RenderMarkdownH1Bg" }) do
     eq(nil, vim.api.nvim_get_hl(0, { name = group }).ctermbg, group)
   end
