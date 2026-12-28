@@ -2035,6 +2035,13 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   assert(command_text:find("block:source", 1, true))
   eq(true, encoded.clipboard)
   eq({}, queued)
+  -- Your own Lua file runs before the view starts.
+  local with_init = dofile(root .. "annotate.lua")
+  eq(false, pcall(with_init.setup, { init = true }))
+  with_init.setup({ init = "/tmp/my keys.lua" })
+  action.run({ session_id = "session:test", block_id = "block:source", client_id = "client:local" }, {})
+  local command = created.layout.block.options.command
+  eq({ "-c", 'lua dofile("/tmp/my keys.lua")', "-c", options.command[#options.command] }, vim.list_slice(command, #command - 3))
   -- Remote macOS over Tailscale where ctx.client_id belongs to home server, falling back to source.owner.
   local remote_context = { session_id = "session:remote", block_id = "block:source", client_id = "client:home-only", server = "BiancoBox" }
   client = { info = { platform = "macos" }, principal = { transport = "tailscale", kind = "tailscale" } }
