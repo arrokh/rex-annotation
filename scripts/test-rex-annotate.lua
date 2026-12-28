@@ -2573,13 +2573,19 @@ test("general comments, file:// quote cleanup, prompt-aware summarizer, and pick
   -- 2. General comment via `c` in reply view + visible in `m` manager without range errors.
   local view = dofile(root .. "annotate_view.lua")
   local session = view.open("Line one\nLine two", { block_id = "b" }, {}, "Antigravity REPLY", function() return true end)
+  local function header() return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(vim.fn.win_getid(1)), 0, -1, false) end
+  local plain = header()
   vim.fn.feedkeys("cOverall looks great" .. vim.keycode("<CR>"), "xt")
   eq(1, #session.draft.notes)
+  eq(vim.list_extend(vim.deepcopy(plain), { "[1] General  Overall looks great" }), header())
+  eq(#plain + 1, vim.api.nvim_win_get_height(vim.fn.win_getid(1)))
   eq(true, session.draft.notes[1].general)
   assert(session:payload():find("Overall looks great", 1, true))
   vim.fn.feedkeys("m", "xt")
   eq({ "[1] General  Overall looks great" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  vim.fn.feedkeys("xx", "xt")
   vim.fn.feedkeys("q", "xt")
+  eq(plain, header()) -- Gone with the comment.
   session:close(true)
 
   -- 3. Prompt-aware summarizer input includes User request context.

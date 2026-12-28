@@ -259,6 +259,14 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       for _, chunks in ipairs(hints) do help[#help + 1] = table_view.chunk_text(chunks) end
     else
       help, title_lines, hints = reply_help(tostring(source_title or "SNAPSHOT"), width, on_back)
+      -- General comments have no line in the reply to stand next to.
+      for _, note in ipairs(draft.notes) do
+        if note.general then
+          local text = "[" .. note.id .. "] General  " .. note.comment:gsub("%s+", " ")
+          hints[#hints + 1] = { { table_view.wrap_cells(text, width)[1], annotation_highlight(note.comment) } }
+          help[#help + 1] = hints[#hints][1][1]
+        end
+      end
     end
     draw_header(header, header_win, win, help, title_lines, hints)
   end
