@@ -2913,8 +2913,6 @@ test("every key in every view follows the keys option, and so does the help", fu
     end
   end
   local function press(keys) vim.fn.feedkeys(vim.keycode(keys), "xt") end
-  local columns, lines = vim.o.columns, vim.o.lines
-  vim.o.columns, vim.o.lines = 200, 40
 
   local view = dofile(root .. "annotate_view.lua")
   view.keys.use(custom)
@@ -2955,7 +2953,6 @@ test("every key in every view follows the keys option, and so does the help", fu
   press(custom.bookmark.back)
   press(custom.bookmarks.show_messages)
   check("bookmarks")
-  vim.o.columns, vim.o.lines = columns, lines
   vim.cmd("only")
 end)
 
