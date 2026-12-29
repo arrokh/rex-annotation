@@ -2586,6 +2586,16 @@ test("general comments, file:// quote cleanup, prompt-aware summarizer, and pick
   vim.fn.feedkeys("xx", "xt")
   vim.fn.feedkeys("q", "xt")
   eq(plain, header()) -- Gone with the comment.
+  local function add(comment) -- As if pasted: typing a long text is slow.
+    session.draft:add_general(comment)
+    vim.api.nvim_exec_autocmds("VimResized", {})
+  end
+  for index = 1, 3 do add("Comment " .. index) end
+  eq({ "[2] General  Comment 1", "[3] General  Comment 2", "[4] General  Comment 3" }, vim.list_slice(header(), #plain + 1))
+  add(("a long log\n"):rep(2000))
+  eq({ "+1 more · m manage", "[3] General  Comment 2", "[4] General  Comment 3" }, vim.list_slice(header(), #plain + 1, #plain + 3))
+  local width = vim.api.nvim_win_get_width(vim.fn.win_getid(1))
+  eq({ ("[5] General  " .. ("a long log "):rep(100)):sub(1, width) }, vim.list_slice(header(), #plain + 4))
   session:close(true)
 
   -- 3. Prompt-aware summarizer input includes User request context.
