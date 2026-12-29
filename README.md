@@ -16,9 +16,10 @@ A shared local bookmarks panel is also available with **Command+Shift+B** or **C
 
 [Quick start](#quick-start) · [Amber setup](#amber-plugin-manager) · [Usage](docs/usage.md) · [Troubleshooting](docs/setup.md#common-fixes) · [All docs](docs/README.md)
 
-![Rex Annotation demo: pick a Pi reply, select a line, add a comment, preview the Markdown, and insert it without sending](docs/assets/rex-annotation-demo.gif)
+![Rex Annotation demo: open a Claude Code reply, comment on a line and on the whole reply, preview the feedback, insert it into the chat, and send it](docs/assets/rex-annotation-demo.gif)
 
-The demo uses a synthetic reply and a simulated draft. No model request is made.
+Recorded in Rex with the default keys. The projects, the agent, and its replies are made up; no model request is made.
+The pane is wider than the default here (`bounds = { width = 0.8, height = 0.75 }`).
 
 ## Amber plugin manager
 
