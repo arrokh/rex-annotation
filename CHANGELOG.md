@@ -2,6 +2,16 @@
 
 [Project README](README.md) · [Documentation](docs/README.md)
 
+## 0.2.37
+
+- Change any key inside the views with the new `keys` option in `setup()`. The help lines show your keys. See [Change the keys](docs/usage.md#change-the-keys).
+- `theme = "terminal"` makes the views use the colors of your Rex theme, dark or light. The bundled theme stays the default.
+- General comments (`c`) show above the reply after you save them. With more than three, the newest three show, and `m` lists all of them.
+- The new `init` option runs your own Lua file in the views, for your own keys or a plugin such as flash.nvim. It runs after the view is drawn, so it does not delay the reply. It works in local sessions only.
+- Run `rex-annotation install` after the upgrade, so that Rex loads the new options.
+
+Thanks to @chikko80 for all four.
+
 ## 0.2.36
 
 - New shortcuts work after an upgrade. The Rex app keeps its saved shortcuts until `init.lua` changes, so **Command+Shift+B** did nothing for some people who upgraded to 0.2.35. `rex-annotation install` now writes the plugin version in a comment in `init.lua`, and the app then loads the new shortcuts. Run it after each upgrade.
