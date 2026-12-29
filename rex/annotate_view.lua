@@ -1589,6 +1589,13 @@ function M.start(target)
       M.open(snapshot, target, services)
     end
   end)
+  if ok and target.init then -- After the view is drawn, so a slow file cannot delay it and an error stays visible.
+    vim.cmd.redraw()
+    vim.schedule(function()
+      local ran, problem = pcall(dofile, target.init)
+      if not ran then notify("init: " .. tostring(problem)) end
+    end)
+  end
   if ok and vim.env.REX_BLOCK then
     -- After the view is drawn, start what a delivery needs. Pi answers its own checks.
     vim.defer_fn(function()

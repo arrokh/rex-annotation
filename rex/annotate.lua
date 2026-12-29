@@ -179,6 +179,7 @@ local function local_target(ctx)
     remote = ctx.server ~= nil and ctx.server ~= "",
     auto_open_latest = plugin_opts.auto_open_latest,
     heading = plugin_opts.heading,
+    init = not (ctx.server and ctx.server ~= "") and plugin_opts.init or nil, -- The file is only on this machine.
     keys = plugin_opts.keys,
     strip_file_urls = plugin_opts.strip_file_urls,
     render_markdown = plugin_opts.render_markdown == nil and true or plugin_opts.render_markdown,
@@ -326,10 +327,6 @@ local function open_panel(ctx, panel)
         program, "--noplugin", "-u", "NONE", "-i", "NONE", "-n",
         "--cmd", "set nomodeline noswapfile noundofile nobackup nowritebackup",
         "-c", string.format("lua dofile(%q).start(vim.json.decode(%q))", view, target_json) }
-      if plugin_opts.init then -- Before the view starts, so its own keys win.
-        table.insert(command, #command - 1, "-c")
-        table.insert(command, #command - 1, string.format("lua dofile(%q)", plugin_opts.init))
-      end
     end
 
     local layer_bg = type(plugin_opts.background) == "string" and plugin_opts.background or "#161922"
@@ -412,7 +409,8 @@ function M.setup(opts)
   registered_default = (opts == nil)
   opts = opts or {}
   if opts.keys ~= nil then dofile(directory .. "annotate_keys.lua").resolve(opts.keys) end -- Report a mistake now.
-  assert(opts.init == nil or type(opts.init) == "string", "init must be the path of a Lua file")
+  assert(opts.init == nil or type(opts.init) == "string" and opts.init:find("^/"),
+    "init must be the full path of a Lua file")
   plugin_opts = opts
   rex.action{
     name = "annotate_open", title = "Annotate", category = "rex-annotation", args = {},
