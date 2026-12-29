@@ -1650,11 +1650,12 @@ test("iPad overlay option, focusing an open view, and the opt-in debug record", 
   local context = { session_id = "session:test", block_id = "block:source", client_id = "client:ipad", origin = "palette" }
   local plugin = dofile(root .. "annotate.lua")
 
-  plugin.setup({ ios_placement = "overlay", debug = true })
+  plugin.setup({ ios_placement = "overlay", debug = true, keys = { reply = { send = "s" } } })
   calls = {}
   actions.annotate_open.run(context, {})
   eq("window:source", created.window_id)
   bounds_eq({ 0, 0.05, 1, 0.9 }, created.bounds) -- Full width on iPad.
+  eq({ reply = { send = "s" } }, encoded.keys)
   eq(false, encoded.separate_tab)
   eq(false, encoded.clipboard)
   eq({ { "session.set_layer_state", { session_id = "session:test", layer_id = "layer:new", state = "normal", focus = true } } },
@@ -2809,6 +2810,9 @@ test("direct dofile registers actions and defaults while Amber init defers until
   local mod = dofile(root .. "../lua/rex-annotation/init.lua")
   eq(nil, actions.annotate_open)
   eq(nil, bindings["ctrl+s>o"])
+  eq(false, (pcall(mod.setup, { keys = { reply = { send = "<CR>" } } }))) -- Enter is the key for comment.
+  eq(false, (pcall(mod.setup, { keys = false })))
+  eq(nil, actions.annotate_open)
   mod.setup({ key = "ctrl+h>r", bookmarks_key = false })
   assert(actions.annotate_open)
   assert(actions.bookmarks_open)
@@ -2818,6 +2822,171 @@ test("direct dofile registers actions and defaults while Amber init defers until
   eq(nil, bindings["cmd+shift+b"])
   eq(nil, bindings["cmd+shift+[KeyB]"])
   _G.rex = nil
+end)
+
+test("the keys option checks its input and leaves the defaults alone", function()
+  local keys = dofile(root .. "annotate_keys.lua")
+  local defaults = keys.resolve()
+  eq({ "<CR>" }, defaults.reply.comment)
+  eq({ "q", "<Esc>" }, defaults.replies.close)
+  local custom = keys.resolve({ reply = { comment = "c", general = false, send = { "<CR>", "<C-CR>" } } })
+  eq({ "c" }, custom.reply.comment)
+  eq({}, custom.reply.general)
+  eq({ "<CR>", "<C-CR>" }, custom.reply.send)
+  eq({ "m" }, custom.reply.manage)
+  eq(defaults.replies, custom.replies)
+  eq(custom, keys.resolve(vim.json.decode(vim.json.encode(custom)))) -- The view gets them as JSON.
+  for _, case in ipairs({
+    { { reply = { send = "<cr>" } }, "keys.reply.send uses <cr>, which is also the key for comment" },
+    { { reply = { sent = "s" } }, "Unknown action keys.reply.sent" },
+    { { repli = { send = "s" } }, "Unknown view keys.repli" },
+    { { send = "s" }, "Unknown view keys.send" },
+    { { reply = "s" }, "keys.reply must be a table" },
+    { { editor = { save = "" } }, "keys.editor.save must be a key" },
+    { { editor = { save = true } }, "keys.editor.save must be a key" },
+    { { dialog = { discard = "<CR>" } }, "keys.dialog.discard must be one letter or digit" },
+    { { dialog = { discard = false } }, "keys.dialog.discard must be one letter or digit" },
+    { { dialog = { remove = "dd" } }, "keys.dialog.remove must be one key" },
+    { { dialog = { remove = { "x", "<Esc>x" } } }, "keys.dialog.remove must be one key" },
+    { "c", "keys must be a table" },
+    { false, "keys must be a table" },
+  }) do
+    local ok, err = pcall(keys.resolve, case[1])
+    eq(false, ok)
+    assert(err:find(case[2], 1, true), err)
+  end
+  for _, key in ipairs({ "<CR>", "r", "ü", "<lt>" }) do
+    eq({ key }, keys.resolve({ dialog = { remove = key } }).dialog.remove)
+  end
+  -- Two names for one key are found, two keys that look alike are allowed.
+  for _, case in ipairs({
+    { "<CR>", "<Enter>" }, { "<CR>", "<Return>" }, { "<CR>", "<C-m>" }, { "<CR>", "<c-M>" }, { "<Esc>", "<C-[>" },
+    { "<Tab>", "<C-i>" }, { "<C-CR>", "<C-Enter>" }, { "<C-S-CR>", "<s-c-return>" }, { "<C-a>", "<C-A>" },
+    { "<A-a>", "<M-a>" }, { "<M-S-a>", "<M-A>" }, { "<S-a>", "A" }, { "<lt>", "<" }, { "g<CR>", "g<Enter>" },
+    { "<M-a>", "<M-A>", true }, { "<D-a>", "<D-A>", true }, { "x", "X", true }, { "<C-S-a>", "<C-a>", true },
+    { "<S-CR>", "<CR>", true }, { "<M-CR>", "<CR>", true },
+  }) do
+    local ok = pcall(keys.resolve, { bookmark_editor = { save = case[1], newline = case[2] } })
+    eq(case[3] or false, ok)
+  end
+  eq("Ctrl+Shift+Enter", keys.label("<c-s-cr>"))
+  eq("Ctrl+Y/N", keys.name("reply", { "yes", "no" }))
+  eq("q/Esc", keys.name("replies", "close"))
+  eq("Press q or Esc", keys.press("replies", "close"))
+end)
+
+test("every key in every view follows the keys option, and so does the help", function()
+  vim.cmd("only")
+  -- Give each action a key of its own that no view uses by default.
+  local custom, wanted, number = {}, {}, 0
+  for view_name, actions in pairs(dofile(root .. "annotate_keys.lua").resolve()) do
+    custom[view_name], wanted[view_name] = {}, {}
+    for action in pairs(actions) do
+      if view_name ~= "dialog" then
+        number = number + 1
+        custom[view_name][action] = "<F" .. (number % 60 + 1) .. ">"
+        wanted[view_name][#wanted[view_name] + 1] = custom[view_name][action]
+      end
+    end
+    table.sort(wanted[view_name])
+  end
+  local function check(name, without)
+    local found = {}
+    for _, mode in ipairs({ "n", "x", "i" }) do
+      for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, mode)) do found[map.lhs] = true end
+    end
+    found = vim.tbl_keys(found)
+    table.sort(found)
+    eq(vim.tbl_filter(function(key) return key ~= (without and custom[name][without]) end, wanted[name]), found)
+    local shown = {}
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      vim.list_extend(shown, vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false))
+      vim.list_extend(shown, { vim.wo[win].winbar, vim.wo[win].statusline })
+      local config = vim.api.nvim_win_get_config(win)
+      for _, border in ipairs({ config.title or {}, config.footer or {} }) do
+        for _, chunk in ipairs(border) do shown[#shown + 1] = chunk[1] end
+      end
+    end
+    shown = table.concat(shown, "\n"):gsub("Esc then", "")
+    for _, label in ipairs({ "Enter", "Esc", "Ctrl", "^Y", "^N", "Space", "PgUp" }) do
+      assert(not shown:find(label, 1, true), name .. " still shows " .. label .. ":\n" .. shown)
+    end
+  end
+  local function press(keys) vim.fn.feedkeys(vim.keycode(keys), "xt") end
+  local columns, lines = vim.o.columns, vim.o.lines
+  vim.o.columns, vim.o.lines = 200, 40
+
+  local view = dofile(root .. "annotate_view.lua")
+  view.keys.use(custom)
+  view.pick_replies({ { timestamp = "2026-12-06T13:00:00Z", text = "# One\ntwo" } }, { block_id = "b" },
+    { quit = function() end }, "Codex")
+  check("replies")
+  press(custom.replies.open)
+  check("reply")
+  -- The editor starts in Insert mode; feedkeys leaves it, so look at its buffer.
+  press(custom.reply.comment)
+  check("editor")
+  press("inote" .. custom.editor.save)
+  press(custom.reply.preview)
+  check("preview")
+  press(custom.preview.back)
+  press(custom.reply.manage)
+  check("notes")
+  press(custom.notes.back)
+  press(custom.reply.list)
+  check("replies")
+
+  vim.cmd("only")
+  local bookmarks = dofile(root .. "bookmarks_view.lua")
+  bookmarks.keys.use(custom)
+  bookmarks.open({ clipboard = false }, { list = function()
+    return { { id = "b1", title = "First", body = "one", revision = 1 } }
+  end }, { quit = function() end, messages = function() return { messages = {} } end })
+  check("bookmarks")
+  press(custom.bookmarks.open)
+  check("bookmark")
+  local input = vim.fn.input
+  vim.fn.input = function() return "Title" end
+  press(custom.bookmark.edit)
+  vim.fn.input = input
+  check("bookmark_editor")
+  press(custom.bookmark_editor.cancel)
+  check("bookmark")
+  press(custom.bookmark.back)
+  press(custom.bookmarks.show_messages)
+  check("bookmarks")
+  vim.o.columns, vim.o.lines = columns, lines
+  vim.cmd("only")
+end)
+
+test("custom keys act: c comments, Enter sends, Esc cancels a comment, and dialogs use their letters", function()
+  vim.cmd("only")
+  local view = dofile(root .. "annotate_view.lua")
+  view.keys.use({ reply = { comment = "c", general = "C", send = { "<CR>", "<C-CR>" }, remove = "D" },
+    editor = { cancel = { "q", "<Esc>" }, yes = "Y" }, dialog = { remove = "<CR>", discard = "x" } })
+  local sent, asked = {}, {}
+  local services = { send = function(payload) sent[#sent + 1] = payload end, quit = function() end }
+  local function press(keys) vim.fn.feedkeys(vim.keycode(keys), "xt") end
+  local confirm = vim.fn.confirm
+  vim.fn.confirm = function(_, choices) asked[#asked + 1] = choices; return 2 end
+  local session = view.open("one\ntwo\nthree", { block_id = "b" }, services, "Codex REPLY")
+  local function comments() return vim.tbl_map(function(note) return note.comment end, session.draft.notes) end
+  press("cline<CR>")
+  press("jVjcY is typed, not a key<CR>")
+  press("Cwhole<CR>")
+  eq({ "line", "Y is typed, not a key", "whole" }, comments())
+  eq("two\nthree", vim.trim(session.draft.notes[2].quote))
+  press("cdropped<Esc><Esc>")
+  eq({ "&Keep editing\n&x Discard" }, asked)
+  press("ggDn") -- Any other key keeps the note.
+  eq(3, #comments())
+  press("ggD<CR>")
+  eq({ "Y is typed, not a key", "whole" }, comments())
+  eq(0, #sent)
+  press("<CR>")
+  eq(1, #sent)
+  vim.fn.confirm = confirm
+  vim.cmd("only")
 end)
 
 test("replies drawn ahead look like replies drawn on the spot, and reopen without old state", function()

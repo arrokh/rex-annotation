@@ -6,7 +6,8 @@ local summarizer_mod = dofile(directory .. "annotate_summary.lua")
 local theme = dofile(directory .. "annotate_theme.lua")
 local markdown = dofile(directory .. "annotate_markdown.lua")
 local table_view = dofile(directory .. "annotate_table.lua")
-local M = {}
+local keys = dofile(directory .. "annotate_keys.lua")
+local M = { keys = keys }
 
 -- A larger reply is drawn when you select it: parsing it would hold up your keys.
 local DRAW_AHEAD_BYTES = 128 * 1024
@@ -63,15 +64,6 @@ local function show_drawn(win, buf, options)
   end)
 end
 
--- Like vim.keymap.set(), without its option handling: a reply sets over 30 keys each time it opens.
-local function mapping(buf, mode, key, fn)
-  local options = { silent = true, nowait = true, noremap = true }
-  if type(fn) == "function" then options.callback, fn = fn, "" end
-  for _, one in ipairs(type(mode) == "table" and mode or { mode }) do
-    vim.api.nvim_buf_set_keymap(buf, one, key, fn, options)
-  end
-end
-
 local function notify(message)
   vim.notify(tostring(message), vim.log.levels.WARN, { title = "Rex Annotate" })
 end
@@ -118,10 +110,13 @@ end
 -- The help bar above a reply: its text lines, the title line count, and the hint chunks.
 local function reply_help(title, width, has_list)
   local help = table_view.wrap_cells(title, width)
-  local actions = { "v/V select", "Enter note", "c general", "Ctrl+Y/N Yes/No", "]]/[[ headings", "n/N notes", "\\n/\\N search", "Ctrl+E edit", "x remove", "m manage", "p preview",
-    "y copy", "Shift+Enter insert", "Ctrl+Enter send", "Ctrl+W wrap" }
-  if has_list then actions[#actions + 1] = "Esc list" end
-  actions[#actions + 1] = "q close"
+  local actions = keys.hints("reply", { "v/V select", { "comment", "note" }, { "general", "general" },
+    { { "yes", "no" }, "Yes/No" }, { { "next_heading", "previous_heading" }, "headings" },
+    { { "next_note", "previous_note" }, "notes" }, { { "search_next", "search_previous" }, "search" },
+    { "edit", "edit" }, { "remove", "remove" }, { "manage", "manage" }, { "preview", "preview" }, { "copy", "copy" },
+    { "insert", "insert" }, { "send", "send" }, { "wrap", "wrap" } })
+  if has_list then vim.list_extend(actions, keys.hints("reply", { { "list", "list" } })) end
+  vim.list_extend(actions, keys.hints("reply", { { "close", "close" } }))
   local title_lines, hints = #help, table_view.hint_lines(actions, width)
   for _, chunks in ipairs(hints) do help[#help + 1] = table_view.chunk_text(chunks) end
   return help, title_lines, hints
@@ -185,19 +180,15 @@ local function deliver_payload(services, kind, payload)
   else
     assert(services.insert, "Insertion is unavailable; copy instead")
     if services.insert_requires_confirmation ~= false
-      and vim.fn.confirm("Insert into the ORIGINAL pane? Ensure its agent is at an editable prompt, not a dialog.\n"
-        .. "No Return will be sent. Background process changes can still race this check.", "&Cancel\n&Insert", 1) ~= 2 then return false end
+      and not keys.ask("Insert into the ORIGINAL pane? Ensure its agent is at an editable prompt, not a dialog.\n"
+        .. "No Return will be sent. Background process changes can still race this check.", { { "cancel", "Cancel" }, { "insert", "Insert" } }) then return false end
     services.insert(payload)
   end
   return true
 end
 
 local function confirm_removal(note)
-  vim.cmd.redraw()
-  vim.api.nvim_echo({ { "Remove note [" .. note.id .. "]? x confirm · q/Esc cancel", "Question" } }, false, {})
-  local key = vim.fn.getcharstr()
-  vim.api.nvim_echo({}, false, {})
-  return key == "x"
+  return keys.confirm_removal("note [" .. note.id .. "]")
 end
 
 local function preview_buffer(win, payload, back, attempt)
@@ -208,11 +199,10 @@ local function preview_buffer(win, payload, back, attempt)
     back()
     vim.api.nvim_buf_delete(buf, { force = true })
   end
-  mapping(buf, "n", "q", close)
-  mapping(buf, "n", "<Esc>", close)
-  mapping(buf, "n", "y", function() attempt("copy") end)
-  mapping(buf, "n", "<S-CR>", function() attempt("insert") end)
-  mapping(buf, "n", "<C-CR>", function() attempt("send") end)
+  keys.map(buf, "n", "preview", "back", close)
+  for _, kind in ipairs({ "copy", "insert", "send" }) do
+    keys.map(buf, "n", "preview", kind, function() attempt(kind) end)
+  end
   return buf
 end
 
@@ -264,7 +254,8 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     local help, title_lines, hints
     if manager then
       help = table_view.wrap_cells("ANNOTATIONS", width)
-      title_lines, hints = #help, table_view.hint_lines({ "j/k move", "Enter edit", "x remove", "q/Esc back" }, width)
+      title_lines, hints = #help, table_view.hint_lines(keys.hints("notes",
+        { "j/k move", { "edit", "edit" }, { "remove", "remove" }, { "back", "back" } }), width)
       for _, chunks in ipairs(hints) do help[#help + 1] = table_view.chunk_text(chunks) end
     else
       help, title_lines, hints = reply_help(tostring(source_title or "SNAPSHOT"), width, on_back)
@@ -308,7 +299,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     refresh_status()
   end
   local function discard(message)
-    return vim.fn.confirm(message, "&Keep editing\n&Discard", 1) == 2
+    return keys.discard(message)
   end
   function session:payload()
     if reply_drafts then return reply_drafts.format() end
@@ -387,6 +378,14 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       editor_quote = excerpt
       vim.bo[excerpt].bufhidden = "wipe"
     end
+    -- Border texts, "^Y Yes · ^N No". Insert mode comes first there, so a cancel key needs Esc before it.
+    local function border(first, entries)
+      return " " .. table.concat(vim.list_extend(first, keys.hints("editor", entries)), " · "):gsub("Ctrl%+", "^") .. " "
+    end
+    local save_help = { { "save", "save" }, { "newline", "newline" } }
+    local cancel_key = keys.name("editor", "cancel")
+    local scroll_key = keys.name("editor", { "quote_up", "quote_down" })
+    local cancel_help = cancel_key and "Esc then " .. cancel_key .. " cancel" or false
     local function layout()
       local width = math.max(1, math.min(72, vim.o.columns - 4))
       local col = math.max(0, math.floor((vim.o.columns - width - 2) / 2))
@@ -397,17 +396,17 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
         return nil, vim.tbl_extend("force", common, {
           row = row,
           height = height,
-          title = width >= 54 and " General comment · Enter save · Shift+Enter newline " or " General comment ",
-          footer = " ^Y Yes · ^N No · Esc then q cancel ",
+          title = width >= 54 and border({ "General comment" }, save_help) or " General comment ",
+          footer = border({}, { { "yes", "Yes" }, { "no", "No" }, cancel_help }),
         })
       end
       local quote_height = math.max(1, math.min(4, math.floor((vim.o.lines - 7) / 3)))
       local height = math.max(1, math.min(8, vim.o.lines - quote_height - 7))
       return vim.tbl_extend("force", common, { row = 0, height = quote_height, focusable = false,
-        title = width >= 28 and " Quote (PgUp/PgDn scroll) " or " Quote " }),
+        title = width >= 28 and scroll_key and " Quote (" .. scroll_key .. " scroll) " or " Quote " }),
         vim.tbl_extend("force", common, { row = quote_height + 2, height = height,
-          title = width >= 54 and " Enter save · Shift+Enter newline · Esc then q cancel " or " Enter save ",
-          footer = " ^Y Yes · ^N No " })
+          title = width >= 54 and border({}, { save_help[1], save_help[2], cancel_help }) or border({}, { save_help[1] }),
+          footer = border({}, { { "yes", "Yes" }, { "no", "No" } }) })
     end
     local quote_config, modal_config = layout()
     if has_quote then
@@ -452,21 +451,20 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       finish()
       refresh()
     end
-    mapping(buf, { "i", "n" }, "<CR>", guarded(function() submit(contents()) end))
-    mapping(buf, "i", "<S-CR>", "<CR>")
-    mapping(buf, { "i", "n" }, "<C-y>", guarded(function() submit("Yes") end))
-    mapping(buf, { "i", "n" }, "<C-n>", guarded(function() submit("No") end))
+    keys.map(buf, { "i", "n" }, "editor", "save", guarded(function() submit(contents()) end))
+    keys.map(buf, "i", "editor", "newline", "<CR>")
+    keys.map(buf, { "i", "n" }, "editor", "yes", guarded(function() submit("Yes") end))
+    keys.map(buf, { "i", "n" }, "editor", "no", guarded(function() submit("No") end))
     if quote_win then
-      for _, key in ipairs({ "<PageUp>", "<PageDown>" }) do
-        mapping(buf, { "i", "n" }, key, guarded(function()
+      for action, scroll in pairs({ quote_up = "<C-y>", quote_down = "<C-e>" }) do
+        keys.map(buf, { "i", "n" }, "editor", action, guarded(function()
           vim.api.nvim_win_call(quote_win, function()
-            local scroll = key == "<PageUp>" and "<C-y>" or "<C-e>"
             vim.cmd.normal({ bang = true, args = { vim.api.nvim_win_get_height(quote_win) .. vim.keycode(scroll) } })
           end)
         end))
       end
     end
-    mapping(buf, "n", "q", function()
+    keys.map(buf, "n", "editor", "cancel", function()
       if contents() == (initial or "") or discard("Discard this comment edit?") then
         finish()
         if canceled then canceled() end
@@ -570,7 +568,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       if r and not match and not before(cursor[1], cursor[2], r[1], r[2])
         and before(cursor[1], cursor[2], r[3], r[4]) then match = note end
     end
-    if match then edit_note(match) else notify("No annotation here; jump with n or N (or m to manage)") end
+    if match then edit_note(match) else notify("No annotation here; move to one first") end
   end
   local function remove_on_line()
     local row = vim.api.nvim_win_get_cursor(win)[1]
@@ -627,23 +625,19 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     end
     vim.api.nvim_win_set_cursor(win, { target_row, 0 })
   end
-  mapping(source, "n", "]]", guarded(function() jump_heading(1, false) end))
-  mapping(source, "n", "[[", guarded(function() jump_heading(-1, false) end))
-  mapping(source, "n", "]h", guarded(function() jump_heading(1, false) end))
-  mapping(source, "n", "[h", guarded(function() jump_heading(-1, false) end))
-  mapping(source, "x", "]]", guarded(function() jump_heading(1, true) end))
-  mapping(source, "x", "[[", guarded(function() jump_heading(-1, true) end))
-  mapping(source, "x", "]h", guarded(function() jump_heading(1, true) end))
-  mapping(source, "x", "[h", guarded(function() jump_heading(-1, true) end))
+  for action, direction in pairs({ next_heading = 1, previous_heading = -1 }) do
+    keys.map(source, "n", "reply", action, guarded(function() jump_heading(direction, false) end))
+    keys.map(source, "x", "reply", action, guarded(function() jump_heading(direction, true) end))
+  end
   local next_note = guarded(function() jump(1) end)
   local prev_note = guarded(function() jump(-1) end)
-  mapping(source, "n", "n", next_note)
-  mapping(source, "n", "N", prev_note)
+  keys.map(source, "n", "reply", "next_note", next_note)
+  keys.map(source, "n", "reply", "previous_note", prev_note)
   -- Preserve native search, including direction, count, and wrapscan.
-  vim.keymap.set("n", "\\n", "n", { buffer = source, silent = true })
-  vim.keymap.set("n", "\\N", "N", { buffer = source, silent = true })
-  mapping(source, "n", "<C-e>", guarded(edit_at_cursor))
-  mapping(source, "n", "x", guarded(remove_on_line))
+  keys.map(source, "n", "reply", "search_next", "n")
+  keys.map(source, "n", "reply", "search_previous", "N")
+  keys.map(source, "n", "reply", "edit", guarded(edit_at_cursor))
+  keys.map(source, "n", "reply", "remove", guarded(remove_on_line))
   local function copy_selection()
     local mode = vim.fn.mode()
     assert(mode == "v" or mode == "V" or mode == "\22", "Use v or V to select text first")
@@ -654,14 +648,14 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
     services.copy(value)
     notify("Copied selection")
   end
-  mapping(source, "x", "<CR>", guarded(comment_selection))
-  mapping(source, "x", "y", guarded(copy_selection))
-  mapping(source, "n", "<CR>", guarded(comment_current_line))
-  mapping(source, "n", "c", guarded(function()
+  keys.map(source, "x", "reply", "comment", guarded(comment_selection))
+  keys.map(source, "x", "reply", "copy", guarded(copy_selection))
+  keys.map(source, "n", "reply", "comment", guarded(comment_current_line))
+  keys.map(source, "n", "reply", "general", guarded(function()
     comment(nil, "", function(value) draft:add_general(value) end)
   end))
-  mapping(source, "n", "<C-y>", guarded(function() comment_current_line("Yes") end))
-  mapping(source, "n", "<C-n>", guarded(function() comment_current_line("No") end))
+  keys.map(source, "n", "reply", "yes", guarded(function() comment_current_line("Yes") end))
+  keys.map(source, "n", "reply", "no", guarded(function() comment_current_line("No") end))
   function session:manage(return_to_picker)
     if (reply_drafts and reply_drafts.count() or #draft.notes) == 0 then notify("No annotations yet"); return end
     local view = vim.fn.winsaveview()
@@ -680,7 +674,7 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
         result[#result + 1] = prefix .. string.format("[%d] %s  %s", note.id, location,
           note.comment:gsub("%s+", " "))
       end
-      return #result > 0 and result or { "No annotations left. Press q or Esc to go back." }
+      return #result > 0 and result or { "No annotations left. " .. keys.press("notes", "back") .. " to go back." }
     end
     local buf = scratch(rows())
     manager = buf
@@ -707,11 +701,11 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
         vim.fn.winrestview(view)
       end
     end
-    mapping(buf, "n", "<CR>", guarded(function()
+    keys.map(buf, "n", "notes", "edit", guarded(function()
       local entry = entries[vim.api.nvim_win_get_cursor(win)[1]]
       if entry then edit_note(entry.note, update, entry.owner) end
     end))
-    mapping(buf, "n", "x", guarded(function()
+    keys.map(buf, "n", "notes", "remove", guarded(function()
       local entry = entries[vim.api.nvim_win_get_cursor(win)[1]]
       if entry and confirm_removal(entry.note) then
         entry.owner:remove(entry.note.id)
@@ -719,28 +713,27 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
         refresh()
       end
     end))
-    mapping(buf, "n", "q", guarded(back))
-    mapping(buf, "n", "<Esc>", guarded(back))
+    keys.map(buf, "n", "notes", "back", guarded(back))
   end
-  mapping(source, "n", "m", guarded(function() session:manage() end))
+  keys.map(source, "n", "reply", "manage", guarded(function() session:manage() end))
   local function preview_payload()
     preview = preview_buffer(win, session:payload(), function()
       vim.api.nvim_win_set_buf(win, source)
       preview = nil
     end, attempt_delivery)
   end
-  mapping(source, "n", "<C-w>", guarded(function()
+  keys.map(source, "n", "reply", "wrap", guarded(function()
     vim.wo[win].wrap = not vim.wo[win].wrap
     refresh_status()
   end))
-  mapping(source, "n", "p", guarded(preview_payload))
-  mapping(source, "n", "y", function() attempt_delivery("copy") end)
-  mapping(source, "n", "<S-CR>", function() attempt_delivery("insert") end)
-  mapping(source, "n", "<C-CR>", function() attempt_delivery("send") end)
-  if on_back then
-    mapping(source, "n", "<Esc>", guarded(function() session:close(false, true) end))
+  keys.map(source, "n", "reply", "preview", guarded(preview_payload))
+  for _, kind in ipairs({ "copy", "insert", "send" }) do
+    keys.map(source, "n", "reply", kind, function() attempt_delivery(kind) end)
   end
-  mapping(source, "n", "q", function() session:close() end)
+  if on_back then
+    keys.map(source, "n", "reply", "list", guarded(function() session:close(false, true) end))
+  end
+  keys.map(source, "n", "reply", "close", function() session:close() end)
   vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = function()
     if dirty() or editor then
       if not discard("Discard unfinished annotations?") then error("Annotations kept open", 0) end
@@ -754,8 +747,10 @@ end
 local relative_time = core.relative_time
 
 -- ASCII time labels fit six cells. Note counts are drawn over the empty second column.
-local picker_hints = { "j/k move", "Enter open", "m manage", "p preview",
-  "Ctrl+Enter send", "Ctrl+D/U scroll", "/ search", "q/Esc close" }
+local function picker_hints()
+  return keys.hints("replies", { "j/k move", { "open", "open" }, { "manage", "manage" }, { "preview", "preview" },
+    { "send", "send" }, { { "scroll_down", "scroll_up" }, "scroll" }, "/ search", { "close", "close" } })
+end
 
 local function picker_winbar(agent_title, folder)
   return statusline_text(agent_title == "Pi" and "PI REPLIES" or agent_title .. " REPLIES")
@@ -848,7 +843,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   local hint_height = 1
   local function refresh_hints()
     if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then return end
-    hint_height = table_view.set_hints(buf, win, picker_hints)
+    hint_height = table_view.set_hints(buf, win, picker_hints())
   end
   refresh_hints()
   vim.wo[win].winbar = picker_winbar(agent_title, picker_opts.folder)
@@ -857,8 +852,9 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   local function note_count(count) return count .. (count == 1 and " note" or " notes") end
   local function picker_status()
     local count = drafts.count()
+    local send = count > 0 and keys.hints("replies", { { "send", "send" } })[1]
     vim.wo[win].statusline = " Rex Annotate · " .. statusline_text(agent_title)
-      .. " active branch · " .. note_count(count) .. (count > 0 and " · Ctrl+Enter send" or "") .. " · %l/%L "
+      .. " active branch · " .. note_count(count) .. (send and " · " .. statusline_text(send) or "") .. " · %l/%L "
   end
   local function refresh_note_mark(row)
     local index = row - 2
@@ -1032,7 +1028,8 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     end
     shown_preview = entry
     vim.wo[preview_win].statusline = " "
-    vim.wo[preview_win].winbar = " Reply preview (" .. statusline_text(relative_time(reply.timestamp)) .. ") %<· Enter annotate"
+    vim.wo[preview_win].winbar = " Reply preview (" .. statusline_text(relative_time(reply.timestamp)) .. ") %<"
+      .. statusline_text(table.concat(keys.hints("replies", { { "open", "annotate" } })):gsub("^.", "· %0"))
   end
   local function open_reply_preview()
     if vim.o.lines < 12 or not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then
@@ -1136,7 +1133,7 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
   end })
   vim.api.nvim_create_autocmd("VimLeavePre", { group = picker_group, once = true, callback = cancel_summaries })
   local function can_quit()
-    return not drafts.dirty() or vim.fn.confirm("Discard unfinished annotations?", "&Keep editing\n&Discard", 1) == 2
+    return not drafts.dirty() or keys.discard("Discard unfinished annotations?")
   end
   local function guard_quit(buffer)
     vim.api.nvim_create_autocmd("QuitPre", { buffer = buffer, callback = function()
@@ -1195,10 +1192,10 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     picker.editor = M.open(reply.text, target, services, source_title, on_back, drafts, row - 2, drawn)
     return picker.editor
   end
-  mapping(buf, "n", "<CR>", guarded(function()
+  keys.map(buf, "n", "replies", "open", guarded(function()
     return open_reply(vim.api.nvim_win_get_cursor(win)[1])
   end))
-  mapping(buf, "n", "m", guarded(function()
+  keys.map(buf, "n", "replies", "manage", guarded(function()
     if drafts.count() == 0 then notify("No annotations yet"); return end
     local row = vim.api.nvim_win_get_cursor(win)[1]
     open_reply(by_row[row] and row or 3):manage(true)
@@ -1208,11 +1205,11 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     drafts.mark_clean()
     if kind == "copy" then notify("Copied annotations") else quit() end
   end
-  mapping(buf, "n", "<C-CR>", guarded(function()
+  keys.map(buf, "n", "replies", "send", guarded(function()
     if drafts.count() == 0 then notify("No annotations yet"); return end
     deliver_draft("send", drafts.format())
   end))
-  mapping(buf, "n", "p", guarded(function()
+  keys.map(buf, "n", "replies", "preview", guarded(function()
     local payload = drafts.format()
     assert(payload ~= "", "Add an annotation first")
     close_reply_preview()
@@ -1227,7 +1224,8 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
     end, guarded(function(kind)
       deliver_draft(kind, payload)
     end))
-    vim.wo[win].winbar = " Feedback preview %<· Ctrl+Enter send · Shift+Enter insert · y copy · q/Esc back"
+    vim.wo[win].winbar = " Feedback preview %<· " .. statusline_text(table.concat(keys.hints("preview",
+      { { "send", "send" }, { "insert", "insert" }, { "copy", "copy" }, { "back", "back" } }), " · "))
     vim.wo[win].wrap = true
     vim.wo[win].linebreak = true
     vim.wo[win].breakindent = true
@@ -1242,10 +1240,9 @@ function M.pick_replies(replies, target, services, agent_title, conversation, st
       vim.cmd.normal({ bang = true, args = { height .. vim.keycode(key) } })
     end)
   end
-  mapping(buf, "n", "<C-d>", guarded(function() scroll_reply_preview(1) end))
-  mapping(buf, "n", "<C-u>", guarded(function() scroll_reply_preview(-1) end))
-  mapping(buf, "n", "q", quit)
-  mapping(buf, "n", "<Esc>", quit)
+  keys.map(buf, "n", "replies", "scroll_down", guarded(function() scroll_reply_preview(1) end))
+  keys.map(buf, "n", "replies", "scroll_up", guarded(function() scroll_reply_preview(-1) end))
+  keys.map(buf, "n", "replies", "close", quit)
   picker.select = open_reply
   return picker
 end
@@ -1470,11 +1467,11 @@ local function show_opening(original, detail)
     fill(table_view.centered(text, width, vim.api.nvim_win_get_height(win)))
   else
     vim.wo[win].winbar = picker_winbar(original.agent, folder)
-    fill(table_view.loading_lines(win, picker_hints, table_view.row(reply_columns, { "Time", "Notes", "Reply" }), text))
+    fill(table_view.loading_lines(win, picker_hints(), table_view.row(reply_columns, { "Time", "Notes", "Reply" }), text))
     table_view.window(win)
     vim.wo[win].cursorline = false
     table_view.decorate(buf, reply_columns, 2, 2, 2)
-    table_view.set_hints(buf, win, picker_hints)
+    table_view.set_hints(buf, win, picker_hints())
   end
   vim.wo[win].statusline = " Rex Annotate · reading… "
   vim.cmd.redraw()
@@ -1489,6 +1486,7 @@ local function show_opening(original, detail)
 end
 
 function M.start(target)
+  keys.use(target.keys)
   -- Ask for the replies first: everything below fits in the wait for them.
   local original, request
   if target.mode ~= "bookmarks" then
@@ -1604,12 +1602,12 @@ function M.start(target)
     local heading = target.mode == "bookmarks" and "Rex Bookmarks" or "Rex Annotate"
     local error_lines = { heading .. " could not open:" }
     vim.list_extend(error_lines, vim.split(tostring(err), "\n", { plain = true }))
-    vim.list_extend(error_lines, { "", "Press q to close. No input was sent." })
+    vim.list_extend(error_lines, { "", keys.press("reply", "close") .. " to close. No input was sent." })
     local buf = scratch(error_lines)
     close_opening()
     vim.wo[0].winbar, vim.wo[0].statusline = "", ""
     vim.api.nvim_win_set_buf(0, buf)
-    mapping(buf, "n", "q", function() vim.cmd("qa!") end)
+    keys.map(buf, "n", "reply", "close", function() vim.cmd("qa!") end)
   end
 end
 

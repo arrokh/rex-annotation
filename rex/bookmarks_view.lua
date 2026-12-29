@@ -4,7 +4,8 @@ local source = debug.getinfo(1, "S").source:sub(2)
 local directory = assert(source:match("^(.*[/\\])"), "Missing bookmarks view directory")
 local core = dofile(directory .. "annotate_core.lua")
 local table_view = dofile(directory .. "annotate_table.lua")
-local M = {}
+local keys = dofile(directory .. "annotate_keys.lua")
+local M = { keys = keys }
 
 local function scratch(lines)
   local buffer = vim.api.nvim_create_buf(false, true)
@@ -15,10 +16,6 @@ local function scratch(lines)
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
   vim.bo[buffer].modifiable = false
   return buffer
-end
-
-local function mapping(buffer, mode, key, callback)
-  vim.keymap.set(mode, key, callback, { buffer = buffer, silent = true, nowait = true })
 end
 
 local function notify(message)
@@ -99,9 +96,22 @@ local function default_title(text)
 end
 
 -- Row 1 of both lists holds the keyboard hints; see show().
-local bookmark_hints = { "j/k move", "Space select", "Enter view", "Ctrl+Enter send", "a add", "e edit", "xx remove",
-  "Ctrl+U/D reorder", "2 messages", "/ search", "q/Esc close" }
-local message_hints = { "j/k move", "Enter save as bookmark", "1 bookmark", "/ search", "q/Esc close" }
+local function status_help(view, entries)
+  return " Rex Bookmarks · " .. table.concat(keys.hints(view, entries), " · "):gsub("%%", "%%%%") .. " "
+end
+local function bookmark_hints()
+  local remove, confirm = keys.name("bookmarks", "remove"), keys.name("dialog", "remove")
+  return keys.hints("bookmarks", { "j/k move", { "select", "select" }, { "open", "view" }, { "send", "send" },
+    { "add", "add" }, { "edit", "edit" },
+    -- "xx", or "Ctrl+X,x".
+    remove and confirm and remove .. (#remove .. #confirm == "11" and "" or ",") .. confirm .. " remove" or false,
+    { { "move_up", "move_down" }, "reorder" }, { "show_messages", "messages" }, "/ search",
+    { { "close", "clear" }, "close" } })
+end
+local function message_hints()
+  return keys.hints("bookmarks", { "j/k move", { "open", "save as bookmark" }, { "show_bookmarks", "bookmark" },
+    "/ search", { { "close", "clear" }, "close" } })
+end
 local mark_namespace = vim.api.nvim_create_namespace("rex-bookmarks-selected")
 local message_columns = { { width = 6, align = "right" } }
 
@@ -159,7 +169,7 @@ local function bookmark_rows(bookmarks, columns)
     rows[#lines] = bookmark
   end
   if #bookmarks == 0 then
-    lines[#lines + 1] = "No bookmarks yet. Press a to create one."
+    lines[#lines + 1] = "No bookmarks yet. " .. keys.press("bookmarks", "add") .. " to create one."
   else
     lines[2] = table_view.row(columns, { "Edited", "Title", "Text" })
   end
@@ -211,7 +221,7 @@ function M.open(target, store, services)
     local columns = bookmark_columns(bookmarks, vim.api.nvim_win_get_width(win))
     local lines
     lines, rows = bookmark_rows(bookmarks, columns)
-    show(lines, columns, bookmark_hints)
+    show(lines, columns, bookmark_hints())
     draw_selection()
     return lines
   end
@@ -227,8 +237,8 @@ function M.open(target, store, services)
     local folder = source and source.folder or services.folder
     vim.wo[win].winbar = "Messages %<" .. (type(folder) == "string" and " · " .. escape_bar(folder) or "") .. " · reading…"
     if state.tab ~= "messages" then
-      show(table_view.loading_lines(win, message_hints, table_view.row(message_columns, { "Time", "Message" }),
-        "Reading your messages…"), message_columns, message_hints)
+      show(table_view.loading_lines(win, message_hints(), table_view.row(message_columns, { "Time", "Message" }),
+        "Reading your messages…"), message_columns, message_hints())
       vim.wo[win].cursorline = false
     end
     vim.wo[win].statusline = " Rex Bookmarks · reading your messages… "
@@ -249,7 +259,7 @@ function M.open(target, store, services)
     local lines, count
     bookmarks, rows = {}, {} -- No key may act on a bookmark that is not on screen.
     lines, message_list, count = message_rows(source)
-    show(lines, message_columns, message_hints)
+    show(lines, message_columns, message_hints())
     local folder = type(source.folder) == "string" and source.folder ~= "" and (" · " .. escape_bar(source.folder)) or ""
     vim.wo[win].winbar = "Messages %<" .. folder
     vim.wo[win].statusline = " Rex Bookmarks · "
@@ -274,8 +284,8 @@ function M.open(target, store, services)
       if vim.api.nvim_win_get_buf(win) == buffer then return end -- Keep a list that is already shown.
       waited = true
       local columns = bookmark_columns({}, vim.api.nvim_win_get_width(win))
-      show(table_view.loading_lines(win, bookmark_hints, table_view.row(columns, { "Edited", "Title", "Text" }),
-        "Reading your bookmarks…"), columns, bookmark_hints)
+      show(table_view.loading_lines(win, bookmark_hints(), table_view.row(columns, { "Edited", "Title", "Text" }),
+        "Reading your bookmarks…"), columns, bookmark_hints())
       vim.wo[win].cursorline = false
       vim.wo[win].winbar = "Bookmark"
       vim.wo[win].statusline = " Rex Bookmarks · reading… "
@@ -284,7 +294,8 @@ function M.open(target, store, services)
     if not ok then
       if waited or #bookmarks == 0 then -- Do not leave the loading text, your messages, or rows nobody can see.
         bookmarks, rows = {}, {}
-        show({ "", "", "Could not read the bookmarks. Press 1 to try again." }, nil, bookmark_hints)
+        show({ "", "", "Could not read the bookmarks. " .. keys.press("bookmarks", "show_bookmarks")
+          .. " to try again." }, nil, bookmark_hints())
         vim.wo[win].statusline = " Rex Bookmarks "
       end
       error(result, 0)
@@ -353,7 +364,7 @@ function M.open(target, store, services)
     vim.wo[win].number = true
     vim.wo[win].cursorline = true
     vim.wo[win].winbar = title:gsub("%%", "%%%%") .. " %<· edit bookmark"
-    vim.wo[win].statusline = " Rex Bookmarks · Enter save · Shift+Enter newline · q cancel "
+    vim.wo[win].statusline = status_help("bookmark_editor", { { "save", "save" }, { "newline", "newline" }, { "cancel", "cancel" } })
 
     local function close_editor()
       if vim.api.nvim_buf_is_valid(editor) then vim.api.nvim_buf_delete(editor, { force = true }) end
@@ -376,17 +387,17 @@ function M.open(target, store, services)
     end
     local function cancel()
       if vim.bo[editor].modified
-        and vim.fn.confirm("Discard bookmark edits?", "&Keep editing\n&Discard", 1) ~= 2 then return end
+        and not keys.discard("Discard bookmark edits?") then return end
       vim.cmd.stopinsert()
       close_editor()
       if on_cancel then on_cancel() else restore_list(bookmark and bookmark.id) end
     end
-    mapping(editor, { "n", "i" }, "<CR>", guarded(save))
-    mapping(editor, "i", "<S-CR>", "<CR>")
-    mapping(editor, "n", "q", guarded(cancel))
+    keys.map(editor, { "n", "i" }, "bookmark_editor", "save", guarded(save))
+    keys.map(editor, "i", "bookmark_editor", "newline", "<CR>")
+    keys.map(editor, "n", "bookmark_editor", "cancel", guarded(cancel))
     vim.api.nvim_create_autocmd("QuitPre", { buffer = editor, callback = function()
       if vim.bo[editor].modified
-        and vim.fn.confirm("Discard bookmark edits?", "&Keep editing\n&Discard", 1) ~= 2 then
+        and not keys.discard("Discard bookmark edits?") then
         error("Bookmark editing kept open", 0)
       end
     end })
@@ -403,7 +414,8 @@ function M.open(target, store, services)
       vim.wo[win].number = true
       vim.wo[win].cursorline = true
       vim.wo[win].winbar = bookmark.title:gsub("%%", "%%%%") .. " %<· bookmark"
-      vim.wo[win].statusline = " Rex Bookmarks · Ctrl+Enter send · y copy · e edit · q/Esc back "
+      vim.wo[win].statusline = status_help("bookmark",
+        { { "send", "send" }, { "copy", "copy" }, { "edit", "edit" }, { "back", "back" } })
     end
     local function close_detail()
       if vim.api.nvim_buf_is_valid(detail) then vim.api.nvim_buf_delete(detail, { force = true }) end
@@ -413,11 +425,10 @@ function M.open(target, store, services)
       restore_list(bookmark.id)
     end)
     show_detail()
-    mapping(detail, "n", "q", back)
-    mapping(detail, "n", "<Esc>", back)
-    mapping(detail, "n", "e", guarded(function() edit(bookmark, show_detail, close_detail) end))
-    mapping(detail, "n", "<C-CR>", guarded(function() send(bookmark.body) end))
-    mapping(detail, "n", "y", guarded(function()
+    keys.map(detail, "n", "bookmark", "back", back)
+    keys.map(detail, "n", "bookmark", "edit", guarded(function() edit(bookmark, show_detail, close_detail) end))
+    keys.map(detail, "n", "bookmark", "send", guarded(function() send(bookmark.body) end))
+    keys.map(detail, "n", "bookmark", "copy", guarded(function()
       assert(target.clipboard ~= false and services.copy, "Clipboard copy is unavailable on this client")
       services.copy(bookmark.body)
       vim.notify("Copied bookmark", vim.log.levels.INFO, { title = "Rex Bookmarks" })
@@ -426,9 +437,9 @@ function M.open(target, store, services)
   end
 
   local function only_bookmarks()
-    assert(state.tab == "bookmarks", "Press 1 to edit or remove bookmarks")
+    assert(state.tab == "bookmarks", keys.press("bookmarks", "show_bookmarks") .. " to edit or remove bookmarks")
   end
-  mapping(buffer, "n", "<CR>", guarded(function()
+  keys.map(buffer, "n", "bookmarks", "open", guarded(function()
     local row = vim.api.nvim_win_get_cursor(win)[1]
     if state.tab == "messages" then
       local message = message_list[row]
@@ -452,7 +463,7 @@ function M.open(target, store, services)
     return { bookmark }
   end
   local function send_targets()
-    assert(state.tab == "bookmarks", "Press Enter to save this message as a bookmark before you send it")
+    assert(state.tab == "bookmarks", keys.press("bookmarks", "open") .. " to save this message as a bookmark before you send it")
     local texts = vim.tbl_map(function(bookmark) return bookmark.body end, targets())
     send(table.concat(texts, "\n\n")) -- One message, in list order.
   end
@@ -488,18 +499,18 @@ function M.open(target, store, services)
     store.move(ids, direction)
     render(current and current.id)
   end
-  for key, direction in pairs({ ["<C-u>"] = "up", ["<C-d>"] = "down" }) do
-    mapping(buffer, "n", key, guarded(function()
+  for direction, scroll in pairs({ up = "<C-u>", down = "<C-d>" }) do
+    keys.map(buffer, "n", "bookmarks", "move_" .. direction, guarded(function()
       if state.tab == "bookmarks" then move_targets(direction); return end
-      vim.cmd.normal({ bang = true, args = { vim.keycode(key) } }) -- Your messages stay in time order.
+      vim.cmd.normal({ bang = true, args = { vim.keycode(scroll) } }) -- Your messages stay in time order.
     end))
-    mapping(buffer, "x", key, guarded(function() select_range(); move_targets(direction) end))
+    keys.map(buffer, "x", "bookmarks", "move_" .. direction, guarded(function() select_range(); move_targets(direction) end))
   end
-  mapping(buffer, "n", "<Space>", guarded(toggle))
-  mapping(buffer, "x", "<Space>", guarded(function() select_range(true) end))
-  mapping(buffer, "n", "<C-CR>", guarded(send_targets))
-  mapping(buffer, "x", "<C-CR>", guarded(function() select_range(); send_targets() end))
-  mapping(buffer, "n", "1", guarded(function()
+  keys.map(buffer, "n", "bookmarks", "select", guarded(toggle))
+  keys.map(buffer, "x", "bookmarks", "select", guarded(function() select_range(true) end))
+  keys.map(buffer, "n", "bookmarks", "send", guarded(send_targets))
+  keys.map(buffer, "x", "bookmarks", "send", guarded(function() select_range(); send_targets() end))
+  keys.map(buffer, "n", "bookmarks", "show_bookmarks", guarded(function()
     state.tab = "bookmarks"
     render()
   end))
@@ -510,7 +521,7 @@ function M.open(target, store, services)
     state.tab = "messages"
     render(selected and selected.id)
   end
-  mapping(buffer, "n", "2", guarded(show_messages))
+  keys.map(buffer, "n", "bookmarks", "show_messages", guarded(show_messages))
   -- The shortcut brings back a panel that is still open, so its lists can be old by then.
   vim.api.nvim_create_autocmd("FocusGained", { buffer = buffer, callback = guarded(function()
     -- Focus events also arrive while a read or Send waits for its process.
@@ -522,7 +533,7 @@ function M.open(target, store, services)
   -- Refit the hints and the title column.
   local resize = vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, { callback = guarded(function()
     if state.busy or not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buffer then return end
-    if state.tab == "messages" then table_view.set_hints(buffer, win, message_hints); return end
+    if state.tab == "messages" then table_view.set_hints(buffer, win, message_hints()); return end
     local cursor = vim.api.nvim_win_get_cursor(win)
     show_bookmarks()
     vim.api.nvim_win_set_cursor(win, cursor)
@@ -530,8 +541,8 @@ function M.open(target, store, services)
   vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, { buffer = buffer, once = true, callback = function()
     pcall(vim.api.nvim_del_autocmd, resize)
   end })
-  mapping(buffer, "n", "a", guarded(function() edit(nil) end))
-  mapping(buffer, "n", "e", guarded(function()
+  keys.map(buffer, "n", "bookmarks", "add", guarded(function() edit(nil) end))
+  keys.map(buffer, "n", "bookmarks", "edit", guarded(function()
     only_bookmarks()
     local bookmark = rows[vim.api.nvim_win_get_cursor(win)[1]]
     assert(bookmark, "Select a bookmark first")
@@ -540,12 +551,8 @@ function M.open(target, store, services)
   local function remove_targets()
     only_bookmarks()
     local chosen = targets()
-    vim.cmd.redraw()
     local what = #chosen == 1 and "bookmark [" .. chosen[1].title .. "]" or #chosen .. " selected bookmarks"
-    vim.api.nvim_echo({ { "Remove " .. what .. "? x confirm · q/Esc cancel", "Question" } }, false, {})
-    local key = vim.fn.getcharstr()
-    vim.api.nvim_echo({}, false, {})
-    if key ~= "x" then return end
+    if not keys.confirm_removal(what) then return end
     if #chosen == 1 then
       store.delete(chosen[1].id, chosen[1].revision)
     else
@@ -553,12 +560,12 @@ function M.open(target, store, services)
     end
     render()
   end
-  mapping(buffer, "n", "x", guarded(remove_targets))
-  mapping(buffer, "x", "x", guarded(function() select_range(); remove_targets() end))
-  mapping(buffer, "n", "q", function()
+  keys.map(buffer, "n", "bookmarks", "remove", guarded(remove_targets))
+  keys.map(buffer, "x", "bookmarks", "remove", guarded(function() select_range(); remove_targets() end))
+  keys.map(buffer, "n", "bookmarks", "close", function()
     if services.quit then services.quit() else vim.cmd("qa!") end
   end)
-  mapping(buffer, "n", "<Esc>", function()
+  keys.map(buffer, "n", "bookmarks", "clear", function()
     if state.tab == "bookmarks" and next(marked) then
       marked = {}
       draw_selection()
@@ -632,6 +639,7 @@ function M.read_saved()
 end
 
 function M.start(target, extra)
+  keys.use(target.keys)
   local store_script = directory .. "../integrations/bookmark_store.py"
   local function request(value)
     local result = vim.system({ "python3", store_script }, {
