@@ -15,10 +15,12 @@ local DRAW_AHEAD_IDLE_MS = 50
 local DRAW_AHEAD_DETAILS = 2 -- Rows on each side of the cursor whose full view is ready to open.
 local defer = vim.defer_fn
 
+-- Text and background, then their terminal color numbers. Rex may take those from its theme, light or dark, so both modes
+-- use the same ones.
 local annotation_palette = {
-  Comment = { dark = { 0xe2eaf4, 0x374a61, 253, 24 }, light = { 0x27384e, 0xdce5ef, 24, 254 } },
-  Yes = { dark = { 0xe2eee3, 0x354f42, 253, 22 }, light = { 0x294239, 0xd8e8dc, 22, 194 } },
-  No = { dark = { 0xf3e5e8, 0x5a3e48, 253, 52 }, light = { 0x50313c, 0xefdde3, 52, 225 } },
+  Comment = { dark = { 0xe2eaf4, 0x374a61, 253, 23 }, light = { 0x27384e, 0xdce5ef, 253, 23 } },
+  Yes = { dark = { 0xe2eee3, 0x354f42, 253, 22 }, light = { 0x294239, 0xd8e8dc, 253, 22 } },
+  No = { dark = { 0xf3e5e8, 0x5a3e48, 253, 52 }, light = { 0x50313c, 0xefdde3, 253, 52 } },
 }
 
 local function annotation_highlight(comment)
@@ -1487,6 +1489,7 @@ end
 
 function M.start(target)
   keys.use(target.keys)
+  theme.use(target.theme)
   -- Ask for the replies first: everything below fits in the wait for them.
   local original, request
   if target.mode ~= "bookmarks" then
