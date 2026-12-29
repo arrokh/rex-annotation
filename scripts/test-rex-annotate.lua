@@ -2615,13 +2615,29 @@ test("general comments, file:// quote cleanup, prompt-aware summarizer, and pick
   -- 2. General comment via `c` in reply view + visible in `m` manager without range errors.
   local view = dofile(root .. "annotate_view.lua")
   local session = view.open("Line one\nLine two", { block_id = "b" }, {}, "Antigravity REPLY", function() return true end)
+  local function header() return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(vim.fn.win_getid(1)), 0, -1, false) end
+  local plain = header()
   vim.fn.feedkeys("cOverall looks great" .. vim.keycode("<CR>"), "xt")
   eq(1, #session.draft.notes)
+  eq(vim.list_extend(vim.deepcopy(plain), { "[1] General  Overall looks great" }), header())
+  eq(#plain + 1, vim.api.nvim_win_get_height(vim.fn.win_getid(1)))
   eq(true, session.draft.notes[1].general)
   assert(session:payload():find("Overall looks great", 1, true))
   vim.fn.feedkeys("m", "xt")
   eq({ "[1] General  Overall looks great" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  vim.fn.feedkeys("xx", "xt")
   vim.fn.feedkeys("q", "xt")
+  eq(plain, header()) -- Gone with the comment.
+  local function add(comment) -- As if pasted: typing a long text is slow.
+    session.draft:add_general(comment)
+    vim.api.nvim_exec_autocmds("VimResized", {})
+  end
+  for index = 1, 3 do add("Comment " .. index) end
+  eq({ "[2] General  Comment 1", "[3] General  Comment 2", "[4] General  Comment 3" }, vim.list_slice(header(), #plain + 1))
+  add(("a long log\n"):rep(2000))
+  eq({ "+1 more · m manage", "[3] General  Comment 2", "[4] General  Comment 3" }, vim.list_slice(header(), #plain + 1, #plain + 3))
+  local width = vim.api.nvim_win_get_width(vim.fn.win_getid(1))
+  eq({ ("[5] General  " .. ("a long log "):rep(100)):sub(1, width) }, vim.list_slice(header(), #plain + 4))
   session:close(true)
 
   -- 3. Prompt-aware summarizer input includes User request context.

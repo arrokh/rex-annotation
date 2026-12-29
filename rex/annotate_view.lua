@@ -13,6 +13,7 @@ local M = { keys = keys }
 local DRAW_AHEAD_BYTES = 128 * 1024
 local DRAW_AHEAD_IDLE_MS = 50
 local DRAW_AHEAD_DETAILS = 2 -- Rows on each side of the cursor whose full view is ready to open.
+local GENERAL_SHOWN = 3 -- General comments above the reply.
 local defer = vim.defer_fn
 
 -- Text and background, then their terminal color numbers. Rex may take those from its theme, light or dark, so both modes
@@ -261,6 +262,21 @@ function M.open(snapshot, target, services, source_title, on_back, reply_drafts,
       for _, chunks in ipairs(hints) do help[#help + 1] = table_view.chunk_text(chunks) end
     else
       help, title_lines, hints = reply_help(tostring(source_title or "SNAPSHOT"), width, on_back)
+      -- General comments have no line in the reply to stand next to.
+      -- Only the newest, or many of them would hide the reply.
+      local general = vim.tbl_filter(function(note) return note.general end, draft.notes)
+      local function add(text, highlight)
+        text = table_view.wrap_cells(vim.fn.strcharpart(text, 0, width), width)[1] -- Wrapping a long comment is slow.
+        help[#help + 1], hints[#hints + 1] = text, { { text, highlight } }
+      end
+      if #general > GENERAL_SHOWN then
+        local manage = keys.hints("reply", { { "manage", "manage" } })[1]
+        add("+" .. #general - GENERAL_SHOWN .. " more" .. (manage and " · " .. manage or ""), "RexHintAction")
+      end
+      for index = math.max(1, #general - GENERAL_SHOWN + 1), #general do
+        local note = general[index]
+        add("[" .. note.id .. "] General  " .. note.comment:gsub("%s+", " "), annotation_highlight(note.comment))
+      end
     end
     draw_header(header, header_win, win, help, title_lines, hints)
   end
