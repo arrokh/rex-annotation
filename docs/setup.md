@@ -66,7 +66,7 @@ reports a loader/path mismatch instead of overwriting a custom consumer loader.
 
 | Integration | Owned setup |
 | --- | --- |
-| Rex | Loader and init reference; check/reload running Rex config and verify the action |
+| Rex | Loader, init reference, and a version comment in `init.lua`; check/reload running Rex config and verify the action |
 | Pi | Register the root package through `pi install`; verify package/extension registration |
 | Codex | Skill link, lifecycle hooks, hooks feature, and native trust for only the exact owned hook definitions |
 | Claude/CUX | Owned lifecycle hooks merged into Claude user settings |
@@ -136,6 +136,7 @@ Pi package whose extension is explicitly disabled is not reported healthy.
 | --- | --- |
 | CLI missing | Check PATH. Source links use `~/.local/bin`; Homebrew uses its bin directory. |
 | Shortcut does nothing | Try the Rex palette action **Annotate** (under **rex-annotation**). If it is missing, run `rex config check`, then `rex config reload`. This reloads Rex config, not agents. |
+| A new shortcut does nothing after an upgrade, but the palette action works | Run `rex-annotation install`. See [shortcuts after an upgrade](#shortcuts-after-an-upgrade). |
 | Codex hooks not ready | Rerun `rex-annotation install`; it trusts only its own hooks. Upgrade unsupported Codex versions. Do not bypass explicit policy. |
 | Pi bridge not loaded | Start a new Pi process, or deliberately reload only after reviewing session-only auth effects. Existing processes keep their loaded extension. |
 | `Pi process/pane binding changed` after you move a tab to another Rex session | Update the plugin, then restart or `/reload` that Pi once; a reload can clear session-only auth. |
@@ -189,6 +190,26 @@ require("rex-annotation").setup({ debug = true })
 
 The key sequence is **Ctrl+S, then o**. The palette actions are **Annotate** and
 **Bookmark**, both under **rex-annotation**.
+
+### Shortcuts after an upgrade
+
+The Rex app saves its shortcuts. It loads them again only when Rex reports a new
+config hash. That hash changes with `init.lua`, but not with the plugin files that
+`init.lua` loads. So after an upgrade, `rex config reload` alone does not give the
+app a new shortcut.
+
+`rex-annotation install` solves this. It keeps one comment in `init.lua`, also when
+that file is a symlink to your dotfiles, and then reloads Rex config:
+
+```lua
+-- rex-annotation setup version: 0.2.35
+```
+
+Run it after each upgrade. If you track `init.lua` in Git, expect this line to change.
+
+If setup cannot write `init.lua`, if you use Amber, or if you changed a shortcut in
+a source checkout without a new version, do it yourself: change any comment in
+`init.lua`, then run `rex config reload`.
 
 ## Uninstall
 
