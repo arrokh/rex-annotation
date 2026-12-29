@@ -1,5 +1,5 @@
 -- Self-contained truecolor theme for Rex Annotation (zero external dependencies).
--- Supports dark and light backgrounds and can be overridden via opts.theme.
+-- Supports dark and light backgrounds. opts.theme = "terminal" uses the terminal's own colors instead.
 local M = {}
 
 M.palettes = {
@@ -51,16 +51,35 @@ M.palettes = {
   },
 }
 
+-- Terminal color numbers: 0-15 come from the terminal's theme. So can 232-255: Rex then runs them from the background to
+-- the text color, in a light theme from light to dark. Without that they are fixed grays from black to white. So only
+-- dim text on a dark background uses them, where both are readable. Whatever has no color here is as the terminal has it.
+local terminal_base = { bg_alt = "NONE", bg_float = "NONE", bg_code = "NONE", bg_inline_code = "NONE", bg_status = "NONE",
+  border = 8, accent = 4, cyan = 6, teal = 2, purple = 5, amber = 3, coral = 1 }
+M.terminal_palettes = {
+  dark = vim.tbl_extend("error", { fg_dim = 249, comment = 246, linenr = 246, quote = 250 }, terminal_base),
+  light = vim.tbl_extend("error", { comment = 8, linenr = 8 }, terminal_base),
+}
+
+local from_terminal = false
+
+function M.use(name)
+  assert(name == nil or name == "bundled" or name == "terminal", 'theme must be "bundled" or "terminal"')
+  from_terminal = name == "terminal"
+end
+
 function M.layer_background(background)
   local mode = background == "light" and "light" or "dark"
   return M.palettes[mode].bg
 end
 
 function M.apply(background)
-  vim.o.termguicolors = true
+  vim.o.termguicolors = not from_terminal
+  vim.opt.fillchars:append({ eob = " " }) -- Without a known background, "~" cannot be hidden by its color.
   local mode = (background or vim.o.background) == "light" and "light" or "dark"
-  local p = M.palettes[mode]
+  local p = (from_terminal and M.terminal_palettes or M.palettes)[mode]
   local function hl(group, spec)
+    if from_terminal then spec.ctermfg, spec.ctermbg, spec.fg, spec.bg = spec.fg, spec.bg, nil, nil end
     vim.api.nvim_set_hl(0, group, spec)
   end
 
@@ -88,6 +107,14 @@ function M.apply(background)
   hl("Search", { fg = p.bg, bg = p.amber, bold = true })
   hl("CurSearch", { fg = p.bg, bg = p.coral, bold = true })
   hl("IncSearch", { fg = p.bg, bg = p.coral, bold = true })
+  if from_terminal then -- Swapped colors are readable in every theme; a gray background is not.
+    hl("CursorLine", { underline = true })
+    hl("Visual", { reverse = true })
+    hl("Search", { fg = p.amber, reverse = true, bold = true })
+    hl("CurSearch", { fg = p.coral, reverse = true, bold = true })
+    hl("IncSearch", { fg = p.coral, reverse = true, bold = true })
+    vim.o.cursorlineopt = "number,screenline" -- Do not underline all of a long wrapped line.
+  end
   hl("Question", { fg = p.amber, bold = true })
   hl("WarningMsg", { fg = p.amber, bold = true })
   hl("ErrorMsg", { fg = p.coral, bold = true })
@@ -138,10 +165,10 @@ function M.apply(background)
   hl("@punctuation.special.markdown", { fg = p.purple })
 
   -- render-markdown.nvim highlights
-  local h1_bg = mode == "dark" and "#1d2740" or "#dbeafe"
-  local h2_bg = mode == "dark" and "#192a38" or "#e0f2fe"
-  local h3_bg = mode == "dark" and "#252038" or "#ede9fe"
-  local h4_bg = mode == "dark" and "#182b2b" or "#ccfbf1"
+  local h1_bg = from_terminal and p.bg_alt or mode == "dark" and "#1d2740" or "#dbeafe"
+  local h2_bg = from_terminal and p.bg_alt or mode == "dark" and "#192a38" or "#e0f2fe"
+  local h3_bg = from_terminal and p.bg_alt or mode == "dark" and "#252038" or "#ede9fe"
+  local h4_bg = from_terminal and p.bg_alt or mode == "dark" and "#182b2b" or "#ccfbf1"
   hl("RenderMarkdownH1", { fg = p.accent, bold = true })
   hl("RenderMarkdownH1Bg", { fg = p.accent, bg = h1_bg, bold = true })
   hl("RenderMarkdownH2", { fg = p.cyan, bold = true })

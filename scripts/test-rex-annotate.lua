@@ -1718,10 +1718,18 @@ test("iPad overlay option, focusing an open view, and the opt-in debug record", 
   eq({ { "session.select", { session_id = "session:test", window_id = "window:source" } } }, queued)
   blocks = {}
 
+  plugin.setup({ theme = "terminal" })
+  created = nil
+  actions.annotate_open.run(context, {})
+  eq(nil, created.layout.block.options.theme)
+  eq("terminal", encoded.theme)
+  eq(false, (pcall(plugin.setup, { theme = "blue" })))
+
   plugin.setup({})
   created, encoded = nil, nil
   actions.annotate_open.run(context, {})
   eq("Annotations", created.window_label) -- The tab stays the default on iPad.
+  eq("#161922", created.layout.block.options.theme.background)
   eq(true, encoded.separate_tab)
   eq(nil, encoded.debug)
 
@@ -2559,6 +2567,40 @@ test("your-last-message divider sits between replies newer and older than your l
   assert(ok, err)
 end)
 
+test("the terminal theme sets no color of its own and leaves the background to the terminal", function()
+  local theme = dofile(root .. "annotate_theme.lua")
+  local colors, wrong, mode = 0, {}, nil
+  local set = vim.api.nvim_set_hl
+  vim.api.nvim_set_hl = function(ns, group, spec)
+    if spec.fg or spec.bg or (group == "Normal" and next(spec)) then wrong[#wrong + 1] = group end
+    if spec.ctermfg or spec.ctermbg then colors = colors + 1 end
+    -- Rex may take 232-255 from its theme, so no background uses them, and no text on a light background.
+    local limit = mode == "light" and 16 or 256
+    if (tonumber(spec.ctermbg) or 0) > 15 or (tonumber(spec.ctermfg) or 0) >= limit then wrong[#wrong + 1] = group end
+    set(ns, group, spec)
+  end
+  theme.use("terminal")
+  for _, background in ipairs({ "light", "dark" }) do
+    mode = background
+    theme.apply(background)
+  end
+  vim.api.nvim_set_hl = set
+  eq({}, wrong)
+  assert(colors > 100, colors)
+  eq(false, vim.o.termguicolors)
+  eq(4, vim.api.nvim_get_hl(0, { name = "RexMarkdownHeading" }).ctermfg) -- The terminal's blue.
+  for _, group in ipairs({ "Visual", "Search", "CurSearch" }) do
+    eq(true, vim.api.nvim_get_hl(0, { name = group }).cterm.reverse, group)
+  end
+  for _, group in ipairs({ "RexAnnotateHeader", "StatusLine", "NormalFloat", "RexMarkdownCode", "RenderMarkdownH1Bg" }) do
+    eq(nil, vim.api.nvim_get_hl(0, { name = group }).ctermbg, group)
+  end
+  eq(false, (pcall(theme.use, "blue")))
+  theme.use()
+  theme.apply()
+  eq(true, vim.o.termguicolors)
+end)
+
 test("bundled theme applies dark and light palettes without external plugins", function()
   local theme = dofile(root .. "annotate_theme.lua")
   theme.apply("dark")
@@ -2625,13 +2667,29 @@ test("general comments, file:// quote cleanup, prompt-aware summarizer, and pick
   -- 2. General comment via `c` in reply view + visible in `m` manager without range errors.
   local view = dofile(root .. "annotate_view.lua")
   local session = view.open("Line one\nLine two", { block_id = "b" }, {}, "Antigravity REPLY", function() return true end)
+  local function header() return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(vim.fn.win_getid(1)), 0, -1, false) end
+  local plain = header()
   vim.fn.feedkeys("cOverall looks great" .. vim.keycode("<CR>"), "xt")
   eq(1, #session.draft.notes)
+  eq(vim.list_extend(vim.deepcopy(plain), { "[1] General  Overall looks great" }), header())
+  eq(#plain + 1, vim.api.nvim_win_get_height(vim.fn.win_getid(1)))
   eq(true, session.draft.notes[1].general)
   assert(session:payload():find("Overall looks great", 1, true))
   vim.fn.feedkeys("m", "xt")
   eq({ "[1] General  Overall looks great" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  vim.fn.feedkeys("xx", "xt")
   vim.fn.feedkeys("q", "xt")
+  eq(plain, header()) -- Gone with the comment.
+  local function add(comment) -- As if pasted: typing a long text is slow.
+    session.draft:add_general(comment)
+    vim.api.nvim_exec_autocmds("VimResized", {})
+  end
+  for index = 1, 3 do add("Comment " .. index) end
+  eq({ "[2] General  Comment 1", "[3] General  Comment 2", "[4] General  Comment 3" }, vim.list_slice(header(), #plain + 1))
+  add(("a long log\n"):rep(2000))
+  eq({ "+1 more · m manage", "[3] General  Comment 2", "[4] General  Comment 3" }, vim.list_slice(header(), #plain + 1, #plain + 3))
+  local width = vim.api.nvim_win_get_width(vim.fn.win_getid(1))
+  eq({ ("[5] General  " .. ("a long log "):rep(100)):sub(1, width) }, vim.list_slice(header(), #plain + 4))
   session:close(true)
 
   -- 3. Prompt-aware summarizer input includes User request context.
