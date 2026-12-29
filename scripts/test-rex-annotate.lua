@@ -1426,6 +1426,47 @@ test("a list or reply that is still being read already has the header it keeps",
   assert(ok, err)
 end)
 
+test("your own Lua file runs once the view is drawn, and a mistake in it is reported there", function()
+  local old_system, old_state, old_notify = vim.system, vim.env.XDG_STATE_HOME, vim.notify
+  vim.env.XDG_STATE_HOME = vim.fn.tempname()
+  vim.system = function()
+    return { wait = function()
+      return { code = 0, stdout = vim.json.encode({ sessionId = "s", replies = { { id = "r", text = "The reply" } } }) }
+    end }
+  end
+  local messages, file = {}, vim.fn.tempname() .. ".lua"
+  vim.notify = function(message) messages[#messages + 1] = message end
+  vim.fn.writefile({
+    "_G.init_saw = vim.api.nvim_buf_get_lines(0, 0, -1, false)",
+    'vim.keymap.set("n", "q", "ix")',
+    'vim.keymap.set("n", ";", "G")',
+  }, file)
+  local function start(path)
+    vim.cmd("only")
+    dofile(root .. "annotate_view.lua").start({ session_id = "s", block_id = "b", summary = false, render_markdown = false,
+      process = { foreground = { pid = 42, path = "/bin/codex", cwd = "/work/app" } }, init = path })
+  end
+  local ok, err = pcall(function()
+    start(file)
+    eq(nil, _G.init_saw)
+    assert(vim.wait(1000, function() return _G.init_saw end))
+    eq({ "The reply" }, _G.init_saw)
+    eq("G", vim.fn.maparg(";", "n"))
+    eq(1, vim.fn.maparg("q", "n", false, true).buffer) -- The view's own keys win.
+    eq({}, messages)
+    start(file .. ".missing")
+    assert(vim.wait(1000, function() return #messages > 0 end))
+    assert(messages[1]:find("^init: .*%.missing"), messages[1])
+    eq({ "The reply" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  end)
+  vim.system, vim.env.XDG_STATE_HOME, vim.notify = old_system, old_state, old_notify
+  _G.init_saw = nil
+  for _, key in ipairs({ "q", ";" }) do pcall(vim.keymap.del, "n", key) end
+  vim.fn.delete(file)
+  vim.cmd("only")
+  assert(ok, err)
+end)
+
 test("sending a bookmark targets the pane's current agent and conversation", function()
   local view = dofile(root .. "annotate_view.lua")
   local target = { session_id = "session:test", block_id = "block:source" }
@@ -2043,10 +2084,21 @@ test("launcher uses explicit source window, local client and an isolated Neovim 
   assert(command_text:find("block:source", 1, true))
   eq(true, encoded.clipboard)
   eq({}, queued)
+  -- The view gets the path of your own Lua file.
+  local with_init = dofile(root .. "annotate.lua")
+  for _, path in ipairs({ true, "~/keys.lua", "keys.lua" }) do
+    local ok, err = pcall(with_init.setup, { init = path })
+    assert(not ok and tostring(err):find("init must be the full path of a Lua file", 1, true), tostring(err))
+  end
+  with_init.setup({ init = "/tmp/my keys.lua" })
+  action.run({ session_id = "session:test", block_id = "block:source", client_id = "client:local" }, {})
+  eq("/tmp/my keys.lua", encoded.init)
+  eq(#options.command, #created.layout.block.options.command)
   -- Remote macOS over Tailscale where ctx.client_id belongs to home server, falling back to source.owner.
   local remote_context = { session_id = "session:remote", block_id = "block:source", client_id = "client:home-only", server = "BiancoBox" }
   client = { info = { platform = "macos" }, principal = { transport = "tailscale", kind = "tailscale" } }
   action.run(remote_context, {})
+  eq(nil, encoded.init) -- The file is not on that machine.
   eq("session:remote", created.session_id)
   eq(true, encoded.remote)
   eq(true, encoded.clipboard)

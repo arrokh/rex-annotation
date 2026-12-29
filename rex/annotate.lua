@@ -179,6 +179,7 @@ local function local_target(ctx)
     remote = ctx.server ~= nil and ctx.server ~= "",
     auto_open_latest = plugin_opts.auto_open_latest,
     heading = plugin_opts.heading,
+    init = not (ctx.server and ctx.server ~= "") and plugin_opts.init or nil, -- The file is only on this machine.
     keys = plugin_opts.keys,
     theme = plugin_opts.theme,
     strip_file_urls = plugin_opts.strip_file_urls,
@@ -410,6 +411,8 @@ function M.setup(opts)
   registered_default = (opts == nil)
   opts = opts or {}
   if opts.keys ~= nil then dofile(directory .. "annotate_keys.lua").resolve(opts.keys) end -- Report a mistake now.
+  assert(opts.init == nil or type(opts.init) == "string" and opts.init:find("^/"),
+    "init must be the full path of a Lua file")
   assert(opts.theme == nil or opts.theme == "bundled" or opts.theme == "terminal",
     'theme must be "bundled" or "terminal"')
   plugin_opts = opts
